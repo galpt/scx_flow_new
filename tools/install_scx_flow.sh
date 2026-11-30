@@ -14,7 +14,7 @@ VER="5.3.9"
 # The workspace commit is pinned and matches the one CI uses. CI fetches
 # it from sched-ext/scx, the installer from the galpt/scx mirror, and the
 # check after the fetch refuses any other commit.
-SCX_REF="e7b3a219617472cf78880ac424714e52c932db61"
+SCX_REF="2d1c1021a8bb9e945e151b055e1dcea812a6b8bf"
 FORK="https://github.com/galpt/scx"
 
 need() {

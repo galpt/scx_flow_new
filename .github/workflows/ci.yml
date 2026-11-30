@@ -25,10 +25,10 @@ env:
   RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
   RUSTC_WRAPPER: sccache
   SCCACHE_GHA_ENABLED: "true"
-  # Pinned upstream workspace ref (sched-ext/scx main as of 2026-10-15).
+  # Pinned upstream workspace ref (sched-ext/scx main as of 2026-11-27).
   # Bump deliberately after verifying the overlay still builds; the
-  # overlay needs scx_* 1.1.4 + libbpf-rs 0.27.2 from the workspace.
-  SCX_REF: e7b3a219617472cf78880ac424714e52c932db61
+  # overlay needs scx_* 1.1.5 and libbpf-rs 0.27.2 from the workspace.
+  SCX_REF: 2d1c1021a8bb9e945e151b055e1dcea812a6b8bf
 
 jobs:
   test:
