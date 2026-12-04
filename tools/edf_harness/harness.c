@@ -3,14 +3,14 @@
  * Periodic harness for the flow scheduler.
  * Each worker runs periodic jobs with start jitter
  * plus period plus execution.
- * All threads run with the default policy with no
+ * All threads run with the default policy without
  * realtime use. One probe thread wakes each 10ms and
  * records wake delay as a light baseline. The control
  * flag marks baseline runs for A and B comparison.
  * The scheduler never kills, the harness counts a
  * miss when wall completion passes release plus
  * deadline. Switch counts use voluntary switches
- * from thread resource use with no extra sampling.
+ * from thread resource use without extra sampling.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -36,7 +36,7 @@
 #define HARNESS_AET_MAX_NS (16ULL * 1000ULL * 1000ULL)
 /* Most start jitter in nanos. Matches the range. */
 #define HARNESS_JITTER_MAX_NS (1ULL * 1000ULL * 1000ULL)
-/* Probe period in nanos at 10ms with no knob. */
+/* Probe period in nanos, fixed at 10ms. */
 #define HARNESS_PROBE_NS (10ULL * 1000ULL * 1000ULL)
 /* Per thread counts for one run. */
 struct thread_out {
@@ -49,7 +49,7 @@ struct thread_out {
     long nivcsw;
 };
 /* Probe counts for one run with light wakeups. Delays holds each
- * wake delay for p99 with no workload change. */
+ * wake delay for p99 without workload change. */
 struct probe_out {
     uint64_t count;
     uint64_t sum_delay_ns;
@@ -93,7 +93,7 @@ static uint64_t uniform_ns(unsigned int *seed, uint64_t lo,
     r = (r << 32) | (r2 & 0xFFFFFFFFULL);
     return lo + (r % span);
 }
-/* Burn CPU for given nanos with no sleep. */
+/* Burn CPU for given nanos without sleeping. */
 static void burn_ns(uint64_t ns)
 {
     uint64_t start = now_ns();
@@ -128,7 +128,7 @@ struct worker_arg {
     struct run_state *st;
     int idx;
 };
-/* Probe arg carries run state with no index. */
+/* Probe arg carries run state without an index. */
 struct probe_arg {
     struct run_state *st;
 };
@@ -204,7 +204,7 @@ static void *worker_idx(void *arg)
     return NULL;
 }
 /* Light probe loop with 10ms wakes and delay stats. Delays record
- * each wake for p99 with no extra wakeup. */
+ * each wake for p99 without extra wakeup. */
 static void *probe_idx(void *arg)
 {
     struct probe_arg *pa = (struct probe_arg *)arg;
@@ -237,7 +237,7 @@ static void *probe_idx(void *arg)
     }
     return NULL;
 }
-/* Compare two delays for sort with no float. */
+/* Compare two delays for sort without floats. */
 static int cmp_delay(const void *a, const void *b)
 {
     uint64_t va = *(const uint64_t *)a;
@@ -248,7 +248,7 @@ static int cmp_delay(const void *a, const void *b)
         return 1;
     return 0;
 }
-/* Read scheduler state with no change, unknown else. */
+/* Read scheduler state without changing it, unknown otherwise. */
 static void read_sched_state(char *buf, size_t len)
 {
     FILE *f;
@@ -359,8 +359,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "no memory\n");
         return 1;
     }
-    /* Probe delays hold one entry per 10ms wake for p99 with no
-     * workload change. Report only with no scheduler use. */
+    /* Probe delays hold one entry per 10ms wake for p99 without
+     * workload change. Report only without scheduler use. */
     {
         size_t want = (size_t)(st.duration_ns / HARNESS_PROBE_NS) + 2;
         if (want < 2)
@@ -429,9 +429,9 @@ int main(int argc, char **argv)
         probe_max_us = (double)st.probe.max_delay_ns /
             1000.0;
     }
-    /* Probe p99 reads the sorted probe delays with no extra wakeup.
+    /* Probe p99 reads the sorted probe delays without extra wakeup.
      * Occupancy reports threads and spill reports misses, both from
-     * existing counts with no new measurement. */
+     * existing counts without new measurement. */
     if (st.probe.len > 0 && st.probe.delays) {
         size_t idx;
         qsort(st.probe.delays, st.probe.len, sizeof(uint64_t), cmp_delay);

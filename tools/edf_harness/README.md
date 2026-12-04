@@ -4,23 +4,23 @@ The harness measures periodic completion on the host.
 It runs workers with start jitter plus period plus
 execution and one probe with 10ms
 wakes and counts completion plus use plus switches plus
-probe delay with no scheduler change. All threads run
-with the default policy with no realtime use. The binary
-is built on each run with no checked in binary.
+probe delay without changing the scheduler. All threads run
+with the default policy without realtime use. The binary
+is built on each run and is not checked in.
 
 ## Workload
 
 Each worker draws start jitter uniform 0 to 1ms once,
 then each job draws period uniform 120 to 320ms with
 deadline equal to period and execution uniform 2 to
-16ms with no scheduler use. Weight stays
+16ms without scheduler use. Weight is always
 1024. The scheduler never kills. The harness
 counts a miss when wall completion passes release plus
 deadline. The slice in the scheduler is fixed at 1ms
-with no knob. The probe wakes each 10ms and
-records wake delay as a light baseline with no realtime
+without a knob. The probe wakes each 10ms and
+records wake delay as a light baseline without realtime
 use. The control flag marks baseline runs for A and B
-comparison with no scheduler change in the harness.
+comparison without changing the scheduler in the harness.
 
 Each job burns execution with a spin then sleeps to
 the next release. A miss skips sleep and releases at
@@ -82,24 +82,24 @@ switches summed over threads plus probe average and max
 and p99 delay in microseconds from the 10ms probe.
 Report also holds occupancy equal to threads plus spill
 equal to released minus completed plus probe p99,
-all from existing counts with no workload
+all from existing counts without workload
 change and no scheduler use. Exact use is
-mean per job ratio times thread count over CPU count with
-no wall sampling. Offered use matches exact use on average
-with no extra sampling.
+mean per job ratio times thread count over CPU count without
+wall sampling. Offered use matches exact use on average
+without extra sampling.
 
 A value of 100 percent is a measured rate at feasible
-use only with no guarantee. There is no threshold on 98.5.
+use only, without a guarantee. There is no threshold on 98.5.
 Report topology plus variance with each run. Use
 `stress-ng` only as background load plus `cyclictest`
-plus `schbench` as cross checks with no threshold. The
-10ms probe reports average plus max plus p99 delay with no
+plus `schbench` as cross checks without a threshold. The
+10ms probe reports average plus max plus p99 delay without
 per-op latency histogram, so tail claims need repeated runs.
 
 ## Results (4.2.4 vs 4.2.5)
 
-Historical, not 4.2.21. Table stays verbatim
-for reference with no retitle.
+Historical, not 4.2.21. Table kept verbatim
+for reference and not retitled.
 
 Comparison of `4.2.4` against `4.2.5` with the
 same workload plus the same host CPUs plus the same
@@ -135,25 +135,25 @@ all jobs with a measured rate of 100 percent. At 1.0
 the means are 0.9661 plus 0.9782 with overlapping
 intervals so the gap is noise at `n=2`. Overload
 falls the same way in both builds to near 0.66 at
-1.2 plus near 0.55 at 1.5. Switches stay comparable
+1.2 and near 0.55 at 1.5. Switches are comparable
 across targets on 16 CPUs with governor
 `performance`. Build `4.2.5` is a non regression
 plus reads neutral against build `4.2.4`. No `4.2.7`
 measurement exists yet. Build `4.2.7` keeps the same
 workload plus a 10ms probe plus control plus scheduler
 state ready for A and B comparison. Build `4.2.8` keeps
-the same workload with no change to period plus execution
+the same workload without changing the period plus execution
 plus probe timing and adds light p95 comparison from the
 10ms probe plus schbench with two message threads for
 percentiles with the same host plus governor plus seeds.
 
 A value of 100 percent is a measured rate at feasible
-use only with no guarantee. There is no threshold on 98.5.
+use only, without a guarantee. There is no threshold on 98.5.
 
 ## Results (4.2.21)
 
 No 4.2.21 measurement yet with `n>=2` harness
-sweep. The 4.2.4 vs 4.2.5 table above stays
+sweep. The 4.2.4 vs 4.2.5 table above is
 historical and is not a 4.2.21 claim. Fill
 with light protocol `DURATION=15` plus
 `REPEATS=2` on the same host plus governor

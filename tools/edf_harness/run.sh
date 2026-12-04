@@ -3,12 +3,12 @@
 # Run the periodic harness across load levels.
 # Each level calibrates thread count for a target use
 # on the host CPU count with average burst plus period.
-# All threads run with the default policy with no
+# All threads run with the default policy without
 # realtime use. One probe thread wakes each 10ms for
 # a light baseline. Set CONTROL to 1 to mark runs as
 # control for A and B comparison. The binary is built
-# on each run with no checked in binary. Report adds
-# occupancy plus spill plus probe p99 with no workload
+# on each run and is not checked in. Report adds
+# occupancy plus spill plus probe p99 without workload
 # change: occupancy reads threads, spill reads misses,
 # and probe p99 reads the sorted probe delays.
 #
