@@ -10,12 +10,13 @@
  * preemption and statistics code to read. With --helicoprion, each cgroup
  * also keeps its weight and busy task counts here, and the system keeps
  * the totals and whether the cgroups compete for the CPUs. Each CPU also
- * has a timer that ends slices on time, see slice.bpf.h. The
- * averages that the policy reads are defined in ewma.bpf.h, which
- * also holds the state they keep in the task, in the system statistics and
- * in the state of a CPU. Small helpers at the end of the file read and
- * change this state, so the policy code names what it wants instead of
- * the fields that hold it.
+ * has a timer that ends slices on time, see slice.bpf.h, and each LLC one
+ * that goes off when a waiting task is due, see preempt.bpf.h. The
+ * averages that the policy reads are defined in ewma.bpf.h, which also
+ * holds the state they keep in the task, in the system statistics and in
+ * the state of a CPU. Small helpers at the end of the file read and change
+ * this state, so the policy code names what it wants instead of the fields
+ * that hold it.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -118,6 +119,21 @@ enum flow_tunables {
 	FLOW_SYNC_SCORE_MIN		= 6,
 	FLOW_SYNC_SCORE_MAX		= 8,
 
+	/*
+	 * The shortest wait a queued task is allowed, see
+	 * flow_allowed_wait(). A running task gives way to one due before it
+	 * once it had a minimum slice, at the next tick, so a shorter wait
+	 * would count the normal turnover of a busy CPU as a miss.
+	 */
+	FLOW_WAIT_MIN_NS		= 2 * FLOW_SLICE_MIN_NS,
+
+	/*
+	 * How long before a latency critical task is due its LLC looks at
+	 * whether it still waits. It covers how late the timer goes off, the
+	 * IPI to the victim and its switch, a few tens of microseconds in all.
+	 */
+	FLOW_DUE_LEAD_NS		= 50000,	/* 50 us */
+
 	/* How often a task that keeps taking over CPUs is scored again. */
 	FLOW_RESCORE_NS			= 1000000,	/* 1 ms */
 
@@ -153,6 +169,7 @@ enum flow_task_flags {
 	FLOW_FLAG_WOKE			= 1 << 4,	/* woke up a task since it woke up */
 	FLOW_FLAG_NEW			= 1 << 5,	/* not queued since it joined */
 	FLOW_FLAG_GAVE_WAY		= 1 << 6,	/* gave way to a task */
+	FLOW_FLAG_MOVED_BACK		= 1 << 7,	/* moved back in its queue once */
 };
 
 #define FLOW_CPUPERF_IDLE	(SCX_CPUPERF_ONE / 2)
@@ -181,6 +198,7 @@ struct flow_task_ctx {
 	u32	flags;			/* FLOW_FLAG_* */
 	s32	pinned_cpu;		/* CPU whose nr_pinned counts this task */
 	u32	sync_score;		/* how reliably it sleeps after waking others */
+	u64	due_clk;		/* when it should run, 0 once it ran */
 	u64	score_clk;		/* when last scored at a CPU hand-off */
 	struct flow_cgrp_share	cgrp;	/* charge while cgroups compete */
 	s32	last_waker;		/* pid of the task that last woke it up */
@@ -344,6 +362,23 @@ struct {
 	__type(key, u32);
 	__type(value, struct flow_timer);
 } stat_timer SEC(".maps");
+
+/*
+ * One timer per LLC that goes off when a latency critical task waiting
+ * there is about to be due, see preempt.bpf.h.
+ */
+struct flow_due_timer {
+	struct bpf_timer timer;
+	u64	armed_clk;		/* when it goes off, 0 if unset */
+	u32	late;			/* a latency critical task started late */
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, FLOW_MAX_LLCS);
+	__type(key, u32);
+	__type(value, struct flow_due_timer);
+} due_timer SEC(".maps");
 
 /* One timer per CPU that ends slices on time, see slice.bpf.h. */
 struct {
@@ -696,6 +731,29 @@ static __always_inline u64 flow_take_yield_credit(struct flow_task_ctx *t, u64 n
 
 	t->yield_ns = used + credit;
 	return credit;
+}
+
+/*
+ * The wall clock time by which @t, queued for a CPU, should run, see
+ * flow_allowed_wait(). Zero when it went straight to an idle CPU, and
+ * once it ran, so that each wait is checked once.
+ */
+static __always_inline u64 flow_due(const struct flow_task_ctx *t)
+{
+	return t->due_clk;
+}
+
+static __always_inline void flow_set_due(struct flow_task_ctx *t, u64 clk)
+{
+	t->due_clk = clk;
+}
+
+static __always_inline u64 flow_take_due(struct flow_task_ctx *t)
+{
+	u64 clk = t->due_clk;
+
+	t->due_clk = 0;
+	return clk;
 }
 
 /* The virtual time of @t. */

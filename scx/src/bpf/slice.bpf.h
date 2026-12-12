@@ -112,6 +112,20 @@ static u64 flow_calc_slice(const struct flow_task_ctx *t, s32 cpu)
 }
 
 /*
+ * @slice, starting at @now, cut short to end by @end when that is set, but
+ * not below a minimum slice.
+ */
+static __always_inline u64 flow_cap_slice(u64 slice, u64 end, u64 now)
+{
+	u64 left;
+
+	if (!end)
+		return slice;
+	left = time_after(end, now) ? end - now : 0;
+	return flow_min(slice, flow_max(left, FLOW_SLICE_MIN_NS));
+}
+
+/*
  * A pinned task cannot go elsewhere, so cut a long slice on @cpu short for
  * it, to the share of the budget that the running task would get now.
  */

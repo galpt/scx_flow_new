@@ -136,6 +136,7 @@ void BPF_STRUCT_OPS(flow_dispatch, s32 cpu, struct task_struct *prev)
 	if (!flow_cpu_valid(cpu))
 		return;
 	llc = flow_llc_of(cpu);
+	flow_move_back_late(llc);
 
 	if (flow_keep_prev(cpu, llc, prev, false)) {
 		flow_stat_inc(FLOW_STAT_KEEP);
@@ -169,6 +170,7 @@ void BPF_STRUCT_OPS(flow_running, struct task_struct *p)
 	s32 cpu = scx_bpf_task_cpu(p);
 	struct flow_cpu_state *cs;
 	u64 now, slice;
+	bool late;
 
 	if (!t || !flow_cpu_valid(cpu))
 		return;
@@ -179,17 +181,22 @@ void BPF_STRUCT_OPS(flow_running, struct task_struct *p)
 	     time_after(flow_vtime_of(t), flow_vtime_now() + FLOW_VTIME_GRAIN_NS)))
 		flow_advance_vtime_now(flow_vtime_of(t));
 	flow_clear_pinned(t);
-	flow_clear_flag(t, FLOW_FLAG_GAVE_WAY);
+	flow_clear_flag(t, FLOW_FLAG_GAVE_WAY | FLOW_FLAG_MOVED_BACK);
 	flow_begin_stint(p, t);
 
 	cs = flow_cpu_state(cpu);
+	late = flow_check_due(t, now);
 	flow_cs_set_lat_cri(cs, flow_lat_cri(t));
 	/*
 	 * Tasks are queued with the longest slice there is, or a shorter one
 	 * that a hand-off of --helicoprion chose, and get their share of the
-	 * budget of @cpu here, see slice.bpf.h.
+	 * budget of @cpu here, see slice.bpf.h. A latency critical task that
+	 * starts late ends its slice in time for the next one, see
+	 * flow_late_slice().
 	 */
 	slice = flow_min(p->scx.slice, flow_calc_slice(t, cpu));
+	if (late)
+		slice = flow_late_slice(cpu, slice, now);
 	scx_bpf_task_set_slice(p, slice);
 	flow_time_slice(cpu, cs, slice, now);
 	flow_cs_set_est_stop(cs, flow_est_stop(t, cpu, flow_acc(t), slice, now));
@@ -445,6 +452,11 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(flow_init)
 	ret = flow_init_slice_timers();
 	if (ret) {
 		scx_bpf_error("failed to set up the slice timers (%d)", ret);
+		return ret;
+	}
+	ret = flow_init_due_timers();
+	if (ret) {
+		scx_bpf_error("failed to set up the due timers (%d)", ret);
 		return ret;
 	}
 	bpf_for(i, 0, flow_nr_usable) {

@@ -358,14 +358,35 @@ static u32 flow_calc_lat_cri(const struct task_struct *p, const struct flow_task
 }
 
 /*
+ * How far past its virtual time a task that has run for @acc since waking
+ * up is due, see the top of the file.
+ */
+static __always_inline u64 flow_deadline_offset(const struct flow_task_ctx *t, u64 acc)
+{
+	return (FLOW_SLICE_MAX_NS + flow_min(acc, FLOW_BURST_MAX_NS)) / t->lat_cri;
+}
+
+/*
  * Deadline of a task at virtual time @vtime that has run for @acc since
  * waking up.
  */
 static __always_inline u64 flow_deadline(const struct flow_task_ctx *t, u64 vtime, u64 acc)
 {
-	u64 runtime = FLOW_SLICE_MAX_NS + flow_min(acc, FLOW_BURST_MAX_NS);
+	return vtime + flow_deadline_offset(t, acc);
+}
 
-	return vtime + runtime / t->lat_cri;
+/*
+ * How long @t may wait for a CPU once it is queued: its deadline offset,
+ * taken as wall time, but at least FLOW_WAIT_MIN_NS and at most the
+ * budget, which is what the slices of everybody waiting for a CPU add up
+ * to. A latency critical task thus has to run soon, and a task that
+ * computes for long may wait for the others.
+ */
+static __always_inline u64 flow_allowed_wait(const struct flow_task_ctx *t)
+{
+	u64 wait = flow_deadline_offset(t, flow_acc(t));
+
+	return flow_min(flow_max(wait, FLOW_WAIT_MIN_NS), FLOW_TARGETED_LATENCY_NS);
 }
 
 /*
