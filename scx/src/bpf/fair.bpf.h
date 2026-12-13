@@ -58,6 +58,20 @@ static __always_inline bool flow_is_pinned(const struct task_struct *p)
 	return p->nr_cpus_allowed == 1 || is_migration_disabled(p);
 }
 
+/*
+ * @p is a user thread that may only run on one CPU, as a game thread that
+ * was bound with taskset is. That CPU is the only one it can get, so it
+ * owns the CPU, see flow_owner_waits(). Kernel threads bound to a CPU do
+ * not count, as they wake up far too often to move other tasks away. Nor
+ * does a task that was preempted while it had migration disabled, which
+ * the kernel binds to its CPU only until it runs again.
+ */
+static __always_inline bool flow_owns_cpu(const struct task_struct *p)
+{
+	return p->nr_cpus_allowed == 1 && !is_migration_disabled(p) &&
+	       !(p->flags & PF_KTHREAD);
+}
+
 /* Most tasks may run anywhere, which spares a look at their CPU mask. */
 static __always_inline bool flow_may_run_on(const struct task_struct *p, s32 cpu)
 {

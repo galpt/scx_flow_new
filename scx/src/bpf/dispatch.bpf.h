@@ -6,10 +6,11 @@
  * without a context, then the tasks pinned to it, then its own LLC, then
  * the other LLCs of its node and finally remote LLCs. A task of its own
  * LLC that is due well before the pinned tasks goes first, so pinned tasks
- * cannot starve the LLC. When nothing is queued anywhere and the previous
- * task still wants to run, it keeps the CPU with a fresh slice. A task that
- * calls sched_yield() gives its CPU to a waiting task that is due before
- * it, see flow_yield().
+ * cannot starve the LLC, unless the first of them is a latency critical
+ * user thread bound to the CPU, see flow_owner_waits(). When nothing is
+ * queued anywhere and the previous task still wants to run, it keeps the
+ * CPU with a fresh slice. A task that calls sched_yield() gives its CPU to
+ * a waiting task that is due before it, see flow_yield().
  *
  * Runtime is charged when a task stops running, from the CPU time that the
  * kernel accounted for the run, as the work done in it when the CPUs differ
@@ -36,12 +37,17 @@
 
 /*
  * Pull a task from another LLC for @cpu of @llc, either in the node of
- * @llc or outside of it.
+ * @llc or outside of it. @llc is checked before the loop: clang 19 can
+ * fold its check inside flow_peer_llc() into the one of each peer, after
+ * it moved the table lookup for @llc out of the loop, and the verifier
+ * then rejects that lookup.
  */
 static bool flow_steal(s32 cpu, u32 llc, bool same_node)
 {
 	u32 i;
 
+	if (llc >= FLOW_MAX_LLCS)
+		return false;
 	bpf_for(i, 1, flow_nr_llcs) {
 		s32 other = flow_peer_llc(llc, i, same_node);
 
@@ -67,14 +73,16 @@ static __always_inline bool flow_long_burst(u64 acc)
  * Pinned tasks cannot run anywhere else, so they go first unless the head
  * of @llc is due more than a maximum slice before them. Without that
  * limit, CPUs that always have a pinned task waiting would starve the rest
- * of the LLC, as when stress-ng pins two tasks to every CPU.
+ * of the LLC, as when stress-ng pins two tasks to every CPU. A latency
+ * critical owner of the CPU goes first in any case, see flow_owner_waits().
  */
 static bool flow_consume_local(s32 cpu, u32 llc)
 {
 	u64 cpu_dsq = flow_cpu_dsq(cpu), llc_dsq = flow_llc_dsq(llc);
 	struct task_struct *pinned = __COMPAT_scx_bpf_dsq_peek(cpu_dsq);
 
-	if (pinned && flow_queued_ahead(llc_dsq, pinned->scx.dsq_vtime - FLOW_SLICE_MAX_NS, cpu) &&
+	if (pinned && !flow_owner_waits(cpu) &&
+	    flow_queued_ahead(llc_dsq, pinned->scx.dsq_vtime - FLOW_SLICE_MAX_NS, cpu) &&
 	    scx_bpf_dsq_move_to_local(llc_dsq, 0))
 		return true;
 	return scx_bpf_dsq_move_to_local(cpu_dsq, 0) || scx_bpf_dsq_move_to_local(llc_dsq, 0);
@@ -87,9 +95,10 @@ static bool flow_consume_local(s32 cpu, u32 llc)
  * set, @prev only keeps the CPU while nothing queued for @cpu, in its own
  * DSQ or for @llc, is due before it, which spares a switch and a likely
  * move to another core, and not at all right after it gave way in
- * sched_yield(), see flow_yield(). When the CPUs differ in capacity, a hog
- * that should leave one of the fastest CPUs never keeps it, see
- * flow_hog_leaves(), and moves when it is queued.
+ * sched_yield(), see flow_yield(), or while the owner of @cpu waits for
+ * it and @prev could run elsewhere, see flow_owner_waits(). When the CPUs
+ * differ in capacity, a hog that should leave one of the fastest CPUs
+ * never keeps it, see flow_hog_leaves(), and moves when it is queued.
  */
 static bool flow_keep_prev(s32 cpu, u32 llc, struct task_struct *prev, bool always)
 {
@@ -103,6 +112,8 @@ static bool flow_keep_prev(s32 cpu, u32 llc, struct task_struct *prev, bool alwa
 		return false;
 	t = flow_task_ctx(prev);
 	if (!t || (!always && flow_take_flag(t, FLOW_FLAG_GAVE_WAY)))
+		return false;
+	if (!always && !flow_is_pinned(prev) && flow_owner_waits(cpu))
 		return false;
 
 	now = flow_now();

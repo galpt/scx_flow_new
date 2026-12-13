@@ -19,11 +19,12 @@
  * latency critical task should never miss. While one waits in the queue
  * of an LLC, the due timer of that LLC goes off shortly before the
  * earliest such task is due. If the task still waits then, a victim gives
- * up its CPU for it as above. Nothing happens while tasks start in time,
- * and nothing happens early, when a CPU might still have freed up on its
- * own. Other tasks may wait longer than their deadline allows when the
- * CPUs are overloaded, and the clamp of their virtual time bounds how far
- * they fall behind, see flow_clamp_vtime().
+ * up its CPU for it as above, and the task is handed to that CPU directly.
+ * Nothing happens while tasks start in time, and nothing happens early,
+ * when a CPU might still have freed up on its own. Other tasks may wait
+ * longer than their deadline allows when the CPUs are overloaded, and the
+ * clamp of their virtual time bounds how far they fall behind, see
+ * flow_clamp_vtime().
  *
  * A latency critical task that starts late ends its slice by the time the
  * timer goes off again, so that it does not make the next one late too.
@@ -36,6 +37,14 @@
  * most about one tick even when every CPU is busy. The same test decides
  * whether a task whose slice ran out may keep its CPU, see
  * flow_keep_prev().
+ *
+ * A user thread bound to a single CPU owns that CPU, as it cannot run
+ * anywhere else. When a latency critical owner waits, a task that could
+ * run on another CPU leaves its CPU to it: right away when it wakes up
+ * and another CPU of the LLC is idle, and otherwise at the next tick,
+ * whatever their deadlines. Without that, a game thread under taskset
+ * waits behind workers and background threads that any other CPU could
+ * have run, see flow_owner_waits().
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -128,18 +137,15 @@ static __always_inline bool flow_claim_victim(const struct flow_victim *v)
 }
 
 /*
- * Claim the victim, then shorten the slice of its task. A slice of one
+ * Shorten the slice of the task of a claimed victim. A slice of one
  * nanosecond, rather than zero, keeps the kernel from refilling it with the
  * default slice. The victim only notices the new slice at its next tick,
  * so its CPU is kicked to switch right away.
  */
-static bool flow_ask_yield(const struct flow_victim *v)
+static bool flow_yield_claimed(const struct flow_victim *v)
 {
 	struct task_struct *curr;
 	bool asked = false;
-
-	if (!flow_claim_victim(v))
-		return false;
 
 	bpf_rcu_read_lock();
 	curr = __COMPAT_scx_bpf_cpu_curr(v->cpu);
@@ -232,20 +238,27 @@ static __always_inline bool flow_pick_victim(struct task_struct *p, struct flow_
 }
 
 /*
- * Ask the best victim for an urgent @p, if there is one, to give up its
- * CPU. The victim is less latency critical than @below, see
- * flow_pick_victim().
+ * Pick and claim the best victim for an urgent @p, if there is one. The
+ * victim is less latency critical than @below, see flow_pick_victim().
+ * Returns whether @v was claimed.
  */
+static __always_inline bool flow_claim_victim_for(struct task_struct *p,
+						  struct flow_task_ctx *t, s32 cpu,
+						  bool pinned, u32 below,
+						  struct flow_victim *v)
+{
+	return flow_cpu_valid(cpu) && flow_is_urgent(t) &&
+	       flow_pick_victim(p, t, cpu, flow_llc_of(cpu), pinned, below, v) &&
+	       flow_claim_victim(v);
+}
+
+/* Ask the best victim for an urgent @p to give up its CPU. */
 static void flow_try_preempt(struct task_struct *p, struct flow_task_ctx *t, s32 cpu, bool pinned,
 			     u32 below)
 {
 	struct flow_victim v;
 
-	if (!flow_cpu_valid(cpu))
-		return;
-	if (flow_is_urgent(t) &&
-	    flow_pick_victim(p, t, cpu, flow_llc_of(cpu), pinned, below, &v) &&
-	    flow_ask_yield(&v))
+	if (flow_claim_victim_for(p, t, cpu, pinned, below, &v) && flow_yield_claimed(&v))
 		flow_stat_inc(FLOW_STAT_KICK_PREEMPT);
 }
 
@@ -386,14 +399,18 @@ static void flow_move_back_late(u32 llc)
  * first FLOW_AHEAD_DEPTH that still wait in its queue and are due within
  * FLOW_DUE_LEAD_NS gets a victim to give up its CPU, and the timer is set
  * again for the earliest of the others. Only a task that is not latency
- * critical itself is a victim here, or the miss would just move to it. A
- * task that started in the meantime left the queue and is not seen.
+ * critical itself is a victim here, or the miss would just move to it. The
+ * task is moved to the local queue of the victim CPU when it may run there,
+ * so that the CPU does not take whatever heads the queue of the LLC when it
+ * switches. A task that started in the meantime left the queue and is not
+ * seen.
  */
 static int flow_due_timer_fn(void *map, int *key, struct flow_due_timer *dt)
 {
 	u32 llc = *key, seen = 0;
 	u64 now = flow_now(), next = 0;
 	struct task_struct *p;
+	struct flow_victim v;
 
 	WRITE_ONCE(dt->armed_clk, 0);
 	if (llc >= flow_nr_llcs)
@@ -417,7 +434,14 @@ static int flow_due_timer_fn(void *map, int *key, struct flow_due_timer *dt)
 				next = due;
 			continue;
 		}
-		flow_try_preempt(p, t, scx_bpf_task_cpu(p), false, flow_urgent_bar());
+		if (!flow_claim_victim_for(p, t, scx_bpf_task_cpu(p), false,
+					   flow_urgent_bar(), &v))
+			continue;
+		/* The CPU runs @p next, not whatever heads the queue. */
+		if (bpf_cpumask_test_cpu(v.cpu, p->cpus_ptr))
+			scx_bpf_dsq_move(BPF_FOR_EACH_ITER, p, SCX_DSQ_LOCAL_ON | v.cpu, 0);
+		if (flow_yield_claimed(&v))
+			flow_stat_inc(FLOW_STAT_KICK_PREEMPT);
 	}
 	bpf_rcu_read_unlock();
 	if (next)
@@ -507,6 +531,50 @@ static bool flow_preempt_hog(struct task_struct *p, const struct flow_task_ctx *
 }
 
 /*
+ * The task first in the DSQ of @cpu owns the CPU, see flow_owns_cpu(), and
+ * is latency critical. A task that may run elsewhere then gives the CPU
+ * back to it, as it is the only one the owner can use.
+ */
+static __always_inline bool flow_owner_waits(s32 cpu)
+{
+	struct task_struct *p;
+	struct flow_task_ctx *t;
+
+	if (!flow_nr_pinned(cpu))
+		return false;
+	p = __COMPAT_scx_bpf_dsq_peek(flow_cpu_dsq(cpu));
+	if (!p || !flow_owns_cpu(p))
+		return false;
+	t = flow_task_ctx(p);
+	return t && flow_is_urgent(t);
+}
+
+/*
+ * The latency critical owner of @cpu of @llc woke up while another task
+ * runs there. If that task may run elsewhere and a CPU of the LLC is
+ * idle, it is interrupted right away and moves to the idle CPU when it is
+ * queued again. When every CPU is busy, it gives way at the next tick
+ * instead, see flow_tick_preempt(). Returns whether it was interrupted.
+ */
+static bool flow_evict_for_owner(s32 cpu, u32 llc)
+{
+	struct bpf_cpumask *llc_mask = flow_llc_mask(llc);
+	struct task_struct *curr;
+	bool asked = false;
+
+	if (!llc_mask || !flow_idle_intersects(llc_mask, false))
+		return false;
+	bpf_rcu_read_lock();
+	curr = __COMPAT_scx_bpf_cpu_curr(cpu);
+	if (curr && curr->pid && !flow_is_pinned(curr))
+		asked = scx_bpf_task_set_slice(curr, 1);
+	bpf_rcu_read_unlock();
+	if (asked)
+		flow_kick_preempt(cpu);
+	return asked;
+}
+
+/*
  * True when a task of @dsq_id that can run on @cpu is due before @deadline.
  * The first FLOW_AHEAD_DEPTH tasks are looked at, so that a head that may
  * only run on other CPUs does not hide the tasks behind it. The walk takes
@@ -543,14 +611,18 @@ static bool flow_due_ahead(s32 cpu, u32 llc, u64 deadline)
  * Once the task @p of @t had a minimum slice on @cpu, give the CPU to a
  * waiting task with an earlier deadline. Comparing against the deadline
  * the task started with lets equally urgent tasks run their slices out.
- * Returns whether @p was asked to give up the CPU.
+ * A task that may run elsewhere gives the CPU back to a waiting owner
+ * right away, whatever the deadlines, see flow_owner_waits(). Returns
+ * whether @p was asked to give up the CPU.
  */
 static __always_inline bool flow_tick_preempt(struct task_struct *p,
 					      const struct flow_task_ctx *t, s32 cpu)
 {
 	u64 deadline = p->scx.dsq_vtime;
 
-	if (flow_ran(p, t) >= FLOW_SLICE_MIN_NS && flow_due_ahead(cpu, flow_llc_of(cpu), deadline)) {
+	if ((!flow_is_pinned(p) && flow_owner_waits(cpu)) ||
+	    (flow_ran(p, t) >= FLOW_SLICE_MIN_NS &&
+	     flow_due_ahead(cpu, flow_llc_of(cpu), deadline))) {
 		scx_bpf_task_set_slice(p, 0);
 		return true;
 	}
@@ -560,13 +632,18 @@ static __always_inline bool flow_tick_preempt(struct task_struct *p,
 /*
  * @p was just queued for @cpu of @llc. Wake up an idle CPU for it, or
  * failing that, interrupt a hog or ask a victim to give up its CPU. A
- * latency critical task in the queue of the LLC is also watched by the
- * due timer, in case it still waits when it is due.
+ * latency critical owner that wakes up takes its CPU back from a task
+ * that can go to an idle CPU, see flow_evict_for_owner(). A latency
+ * critical task in the queue of the LLC is also watched by the due timer,
+ * in case it still waits when it is due.
  */
 static __always_inline void flow_find_cpu_for(struct task_struct *p, struct flow_task_ctx *t,
 					      s32 cpu, u32 llc, bool pinned, u64 enq_flags)
 {
 	if (flow_kick_idle(p, t, cpu, pinned, enq_flags))
+		return;
+	if ((enq_flags & SCX_ENQ_WAKEUP) && flow_owns_cpu(p) && flow_is_urgent(t) &&
+	    flow_evict_for_owner(cpu, llc))
 		return;
 	if (!pinned && flow_is_urgent(t))
 		flow_arm_due(llc, flow_due(t));
