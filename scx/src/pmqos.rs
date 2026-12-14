@@ -11,8 +11,9 @@
 //! deeply as before.
 //!
 //! The old limits are written back when the scheduler stops or restarts.
-//! They are also saved in a file under /run, so that the next start writes
-//! them back when the scheduler was killed before it could.
+//! They are also saved in a file under /run, so that the next start, or
+//! --restore-freq, writes them back when the scheduler was killed before it
+//! could. The file names the process that wrote it, see owner.rs.
 //!
 //! Copyright (c) 2026 Galih Tama <galpt@v.recipes>
 
@@ -22,8 +23,11 @@ use std::path::Path;
 use log::info;
 use log::warn;
 
-/// The limits that IdleLimits may replace, one "path value" line each. /run
-/// is emptied at boot, which also resets the limits.
+use crate::owner;
+
+/// The pid of the owner on the first line, then the limits that IdleLimits
+/// may replace, one "path value" line each. /run is emptied at boot, which
+/// also resets the limits.
 const SAVED_LIMITS: &str = "/run/scx_flow/pmqos";
 
 /// The limit of a marked CPU, in microseconds. Shallow idle states take a
@@ -42,14 +46,10 @@ fn is_limit_path(path: &str) -> bool {
         .is_some_and(|cpu| !cpu.is_empty() && cpu.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Parse the contents of SAVED_LIMITS, skipping lines that do not name the
-/// limit file of a CPU.
-fn parse_saved(saved: &str) -> Vec<(&str, &str)> {
-    saved
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter(|(path, _)| is_limit_path(path))
-        .collect()
+/// Whether a saved line names the limit file of a CPU. The line with the pid
+/// does not.
+fn is_saved_limit(path: &str, _old: &str) -> bool {
+    is_limit_path(path)
 }
 
 struct CpuLimit {
@@ -100,45 +100,23 @@ pub struct IdleLimits {
 }
 
 impl IdleLimits {
-    /// Remove SAVED_LIMITS, and its directory once nothing else is in it.
-    fn forget_saved() {
-        let path = Path::new(SAVED_LIMITS);
-        if let Err(e) = fs::remove_file(path) {
-            warn!("failed to remove {SAVED_LIMITS}: {e}");
-        }
-        if let Some(dir) = path.parent() {
-            let _ = fs::remove_dir(dir);
-        }
+    /// The pid of another scx_flow that runs and owns the saved limits, if
+    /// there is one. Its limits must not be written back.
+    pub fn live_owner() -> Option<u32> {
+        owner::live_owner(Path::new(SAVED_LIMITS))
     }
 
-    /// Write back the limits that a scheduler which was killed left behind.
-    /// The file is kept if any of them cannot be written back.
-    pub fn restore_saved() {
-        let Ok(saved) = fs::read_to_string(SAVED_LIMITS) else {
-            return;
-        };
-        let mut restored = 0;
-        let mut failed = false;
-        for (path, old) in parse_saved(&saved) {
-            if fs::read_to_string(path).is_ok_and(|cur| cur.trim() == old) {
-                continue;
-            }
-            match fs::write(path, old) {
-                Ok(()) => restored += 1,
-                Err(e) => {
-                    warn!("failed to restore {old} in {path}: {e}");
-                    failed = true;
-                }
-            }
-        }
+    /// Write back the limits that a scheduler which was killed left behind,
+    /// and return how many CPUs that changed. The file is kept if any of them
+    /// cannot be written back.
+    pub fn restore_saved() -> usize {
+        let restored = owner::restore(Path::new(SAVED_LIMITS), is_saved_limit).len();
         if restored > 0 {
             info!(
                 "restored the idle state limits of {restored} CPUs left behind by an earlier run"
             );
         }
-        if !failed {
-            Self::forget_saved();
-        }
+        restored
     }
 
     /// Prepare to limit @cpus. CPUs without a limit file are left alone, and
@@ -153,10 +131,7 @@ impl IdleLimits {
             return Self { cpus: Vec::new() };
         }
         let mut cpus: Vec<CpuLimit> = cpus.into_iter().filter_map(CpuLimit::read).collect();
-        let saved: String = cpus
-            .iter()
-            .map(|c| format!("{} {}\n", c.path, c.old))
-            .collect();
+        let saved = owner::saved_text(std::process::id(), cpus.iter().map(|c| (&c.path, &c.old)));
         let dir = Path::new(SAVED_LIMITS).parent();
         if !cpus.is_empty()
             && let Err(e) = dir
@@ -190,7 +165,7 @@ impl Drop for IdleLimits {
             restored &= c.set(false);
         }
         if restored {
-            Self::forget_saved();
+            owner::forget(Path::new(SAVED_LIMITS));
         }
     }
 }
@@ -201,13 +176,14 @@ mod tests {
 
     #[test]
     fn saved_lines() {
-        let saved = "/sys/devices/system/cpu/cpu0/power/pm_qos_resume_latency_us 0\n\
+        let saved = "4242\n\
+                     /sys/devices/system/cpu/cpu0/power/pm_qos_resume_latency_us 0\n\
                      /sys/devices/system/cpu/cpu12/power/pm_qos_resume_latency_us n/a\n\
                      /sys/devices/system/cpu/cpu/power/pm_qos_resume_latency_us 0\n\
                      /etc/passwd 0\n\
                      garbage\n";
         assert_eq!(
-            parse_saved(saved),
+            owner::parse_saved(saved, is_saved_limit),
             [
                 (
                     "/sys/devices/system/cpu/cpu0/power/pm_qos_resume_latency_us",

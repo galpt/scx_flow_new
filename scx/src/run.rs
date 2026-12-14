@@ -4,6 +4,9 @@
 //! While the scheduler runs, the CPUs that recently ran a latency critical
 //! task are kept out of idle states that take long to leave, see pmqos.rs.
 //!
+//! With a clock cap the CPU clock is lowered while the scheduler is loaded and
+//! given back in between, see freqcap.rs.
+//!
 //! The scheduler is loaded again when the kernel asks for it, as after CPU
 //! hotplug, and after it fails, as on a stall, a few times with a growing
 //! pause before giving up. Every load reads the topology and the capacity
@@ -33,6 +36,10 @@ use scx_utils::scx_ops_open;
 use scx_utils::try_set_rlimit_infinity;
 use scx_utils::uei_exited;
 use scx_utils::uei_read;
+use signal_hook::consts::SIGHUP;
+use signal_hook::consts::SIGINT;
+use signal_hook::consts::SIGQUIT;
+use signal_hook::consts::SIGTERM;
 
 use crate::BpfSkel;
 use crate::BpfSkelBuilder;
@@ -42,6 +49,7 @@ use crate::capacity::Capacities;
 use crate::cli::Mode;
 use crate::cli::Opts;
 use crate::cli::SCHEDULER_NAME;
+use crate::freqcap::FreqCap;
 use crate::pmqos::IdleLimits;
 use crate::stats::Metrics;
 use crate::topology::BpfTopology;
@@ -209,7 +217,7 @@ impl<'a> Scheduler<'a> {
         // A run that was killed may have left idle state limits behind. The
         // attach fails while another scheduler runs, which may be an
         // scx_flow that still holds those limits, so they are only restored
-        // after it.
+        // after it. No other scx_flow can own them then.
         IdleLimits::restore_saved();
 
         let stats_server = StatsServer::new(Metrics::server_data()).launch()?;
@@ -278,9 +286,10 @@ impl<'a> Scheduler<'a> {
     /// kernel asks for a restart or after it failed, see MAX_FAILURES.
     pub fn drive(opts: &Opts) -> Result<()> {
         let shutdown = Arc::new(AtomicBool::new(false));
-        let sd = shutdown.clone();
-        ctrlc::set_handler(move || sd.store(true, Ordering::Relaxed))
-            .context("Error setting Ctrl-C handler")?;
+        for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+            signal_hook::flag::register(sig, shutdown.clone())
+                .context("Error setting signal handler")?;
+        }
 
         if let Some(dur) = opts.poll_interval()? {
             let sd = shutdown.clone();
@@ -295,11 +304,14 @@ impl<'a> Scheduler<'a> {
             }
         }
 
+        let mut cap = FreqCap::new(opts.max_freq, opts.max_freq_percent)?;
         let mut open_object = MaybeUninit::<libbpf_rs::OpenObject>::uninit();
         let mut failures: Vec<Instant> = Vec::new();
         while !shutdown.load(Ordering::Relaxed) {
             let started = Instant::now();
+            cap.apply();
             let end = Scheduler::init(opts, &mut open_object)?.run(shutdown.clone())?;
+            cap.release();
             let go_on = match end {
                 RunEnd::Stop => false,
                 RunEnd::Restart => pause(RESTART_GAP.saturating_sub(started.elapsed()), &shutdown),

@@ -29,15 +29,15 @@ use scx_utils::Topology;
 use crate::bpf_intf;
 use crate::cache::CpuCaches;
 use crate::capacity::cpu_ranges;
+use crate::loglines::LOG_LINES;
+use crate::loglines::count;
+use crate::loglines::log_lines;
 use crate::types;
 
 /// Cores per group when the kernel reports no cluster ids. Cores are taken
 /// in id order within each LLC, so cores that are numbered close to each
 /// other, and usually sit close to each other, share a group.
 const GROUP_WIDTH: usize = 4;
-
-/// Topology lines logged at startup before the rest is summarized.
-const LOG_LINES: usize = 64;
 
 /// Cluster id of a core. The kernel reports -1 or 65535 when it has none.
 fn core_cluster(core: &Core) -> Option<isize> {
@@ -325,21 +325,10 @@ impl Host {
     /// the whole tree.
     pub fn log(&self) {
         info!("Topology: {}", self.summary());
-        log_lines(log::Level::Info, self.per_core_lines(LOG_LINES));
+        log_lines(log::Level::Info, "Topology", self.per_core_lines(LOG_LINES));
         if log::log_enabled!(log::Level::Debug) {
-            log_lines(log::Level::Debug, self.tree_lines(LOG_LINES));
+            log_lines(log::Level::Debug, "Topology", self.tree_lines(LOG_LINES));
         }
-    }
-}
-
-fn log_lines(level: log::Level, (lines, total): (Vec<String>, usize)) {
-    let shown = lines.len();
-
-    for line in lines {
-        log::log!(level, "Topology: {line}");
-    }
-    if total > shown {
-        log::log!(level, "Topology: ...+{} more", total - shown);
     }
 }
 
@@ -487,14 +476,6 @@ impl LlcLayout {
             LlcLayout::Node(ids) => index(ids, cpu.node_id),
             LlcLayout::Single => Some(0),
         }
-    }
-}
-
-fn count(n: usize, what: &str) -> String {
-    if n == 1 {
-        format!("1 {what}")
-    } else {
-        format!("{n} {what}s")
     }
 }
 

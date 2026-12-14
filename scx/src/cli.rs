@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
-//! Command line options of scx_flow, and the mode they select.
+//! Command line options of scx_flow, and the mode they select. The clock cap
+//! of --max-freq and --max-freq-percent is done in freqcap.rs.
 //!
 //! Copyright (c) 2026 Galih Tama <galpt@v.recipes>
 
@@ -95,6 +96,36 @@ pub struct Opts {
     #[clap(long)]
     pub helicoprion: bool,
 
+    /// Cap the highest clock of every CPU at this many MHz while scx_flow
+    /// runs, to keep a laptop out of thermal throttling. On CPUs with fast
+    /// and slow cores the value is clamped to the maximum of each CPU.
+    #[clap(
+        long,
+        value_name = "MHZ",
+        value_parser = crate::freqcap::parse_mhz,
+        allow_hyphen_values = true,
+        conflicts_with = "max_freq_percent"
+    )]
+    pub max_freq: Option<u32>,
+
+    /// Cap the highest clock of every CPU at this percentage of its own
+    /// maximum, from 1 to 99.
+    #[clap(
+        long,
+        value_name = "PERCENT",
+        value_parser = crate::freqcap::parse_percent,
+        allow_hyphen_values = true
+    )]
+    pub max_freq_percent: Option<u8>,
+
+    /// A one-off command that takes no other option and never starts the
+    /// scheduler. It writes back the clock limits and idle state limits that
+    /// a killed scx_flow left behind, or raises every CPU's limit to its own
+    /// maximum if no clocks were saved, and exits. Refused while another
+    /// scx_flow runs and owns them.
+    #[clap(long, exclusive = true)]
+    pub restore_freq: bool,
+
     /// Enable debug output, including libbpf messages.
     #[clap(short = 'v', long, action = clap::ArgAction::SetTrue)]
     pub verbose: bool,
@@ -148,6 +179,23 @@ impl Opts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_freq_takes_no_other_option() {
+        assert!(Opts::try_parse_from(["scx_flow", "--restore-freq"]).is_ok());
+        for other in [
+            &["--helicoprion"][..],
+            &["--verbose"],
+            &["--stats", "1"],
+            &["--max-freq", "3600"],
+            &["--max-freq-percent", "75"],
+        ] {
+            let flags = ["scx_flow", "--restore-freq"].iter().chain(other);
+            assert!(Opts::try_parse_from(flags).is_err(), "{other:?}");
+            let flags = ["scx_flow"].iter().chain(other).chain(&["--restore-freq"]);
+            assert!(Opts::try_parse_from(flags).is_err(), "{other:?}");
+        }
+    }
 
     #[test]
     fn performance_is_gone() {
