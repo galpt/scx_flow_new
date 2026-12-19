@@ -54,13 +54,17 @@ enum flow_tunables {
 	 */
 	FLOW_FAST_WAKE_NS		= 2000000000,	/* 2 s */
 
-	/* How far the virtual time of a task may trail or lead the clock. */
+	/*
+	 * How far the virtual time of a task may trail the clock, and how far
+	 * a task of the default weight may lead it, see flow_clamp_vtime().
+	 */
 	FLOW_VTIME_LAG_NS		= FLOW_SLICE_MAX_NS,
 
 	/*
-	 * How far it may lead while cgroups compete, see flow_cgrp_stat. A
-	 * task of a cgroup that is over its share is charged for several
-	 * times its CPU time, and needs room for that.
+	 * How far a task of the default weight may lead it while cgroups
+	 * compete, see flow_cgrp_stat. A task of a cgroup that is over its
+	 * share is charged for several times its CPU time, and needs room for
+	 * that.
 	 */
 	FLOW_VTIME_LEAD_NS		= FLOW_SLICE_BOOST_MAX_NS,
 
@@ -76,6 +80,12 @@ enum flow_tunables {
 	FLOW_FREQ_MAX			= 100000,
 
 	FLOW_STAT_INTERVAL_NS		= 10000000,	/* 10 ms */
+
+	/*
+	 * A clock that moves by less than this in a run of the statistics
+	 * timer counts as stopped, see flow_unfreeze_vtime().
+	 */
+	FLOW_VTIME_CREEP_NS		= FLOW_STAT_INTERVAL_NS / 10,
 
 	FLOW_CPUPERF_REFRESH_NS		= 1000000,	/* 1 ms */
 	FLOW_PREEMPT_SHIFT		= 1,

@@ -128,7 +128,7 @@ static bool flow_keep_prev(s32 cpu, u32 llc, struct task_struct *prev, bool alwa
 		return false;
 
 	if (cgrp || !flow_long_burst(acc))
-		flow_advance_vtime_now(vtime);
+		flow_follow_vtime(prev, vtime);
 	scx_bpf_task_set_dsq_vtime(prev, deadline);
 	slice = flow_calc_slice(t, cpu);
 	scx_bpf_task_set_slice(prev, slice);
@@ -190,7 +190,7 @@ void BPF_STRUCT_OPS(flow_running, struct task_struct *p)
 	if ((!flow_long_burst(flow_acc(t)) || flow_cgrp_active()) &&
 	    (!flow_moves_clock_in_grains() ||
 	     time_after(flow_vtime_of(t), flow_vtime_now() + FLOW_VTIME_GRAIN_NS)))
-		flow_advance_vtime_now(flow_vtime_of(t));
+		flow_follow_vtime(p, flow_vtime_of(t));
 	flow_clear_pinned(t);
 	flow_clear_flag(t, FLOW_FLAG_GAVE_WAY | FLOW_FLAG_MOVED_BACK);
 	flow_begin_stint(p, t);

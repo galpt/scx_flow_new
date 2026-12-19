@@ -7,13 +7,13 @@
  * queue lengths and the latency criticality a task needs to preempt
  * another one. The timer also lowers the performance target of CPUs that
  * were idle for a whole period, marks the CPUs that recently ran a latency
- * critical task, and moves the system virtual time on when nothing else
- * does while tasks wait. With --helicoprion, every tenth run also closes
- * the cgroup period that the busy tasks count into, and decides from it
- * whether cgroups compete for the CPUs. When the CPUs differ in capacity,
- * the performance target of an idle CPU is scaled to its capacity, see
- * flow_cpuperf_idle(). The timer only looks at the online CPUs, since the
- * scheduler is loaded again whenever a CPU comes or goes.
+ * critical task, and moves the system virtual time on when it stops or
+ * barely moves while tasks wait. With --helicoprion, every tenth run also
+ * closes the cgroup period that the busy tasks count into, and decides
+ * from it whether cgroups compete for the CPUs. When the CPUs differ in
+ * capacity, the performance target of an idle CPU is scaled to its
+ * capacity, see flow_cpuperf_idle(). The timer only looks at the online
+ * CPUs, since the scheduler is loaded again whenever a CPU comes or goes.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -78,6 +78,20 @@ static void flow_advance_vtime_now(u64 vtime)
 			return;
 		now = seen;
 	}
+}
+
+/*
+ * @p runs at @vtime. If that is ahead of the system virtual time, the clock
+ * follows by the CPU time that the distance stands for. A task at nice 19
+ * may be a hundred times as far ahead as one at nice 0, and the clock would
+ * otherwise leave everybody else behind each time such a task runs.
+ */
+static __always_inline void flow_follow_vtime(const struct task_struct *p, u64 vtime)
+{
+	u64 now = flow_vtime_now();
+
+	if (time_after(vtime, now))
+		flow_advance_vtime_now(now + flow_from_weight(p, vtime - now));
 }
 
 static bool flow_cpu_runs_idle(s32 cpu)
@@ -188,15 +202,15 @@ static void flow_roll_cgrp_period(void)
  * The system virtual time only follows the tasks that run in short bursts.
  * When only tasks that compute without a break are left, it stops, and a
  * task whose deadline lies far ahead of it, such as one at nice 19, never
- * comes first. While tasks wait, a period in which it did not move pushes
- * it forward by the length of the period.
+ * comes first. A few short-lived tasks next to them, such as the commands
+ * of a script, make it creep, which keeps that task waiting for seconds.
+ * While tasks wait, a period in which it moved by less than
+ * FLOW_VTIME_CREEP_NS thus pushes it forward by the length of the period.
  */
 static void flow_unfreeze_vtime(u64 nr_queued)
 {
-	u64 vtime = flow_vtime_now();
-
-	if (vtime == flow_stat_vtime && nr_queued)
-		flow_advance_vtime_now(vtime + FLOW_STAT_INTERVAL_NS);
+	if (nr_queued && flow_vtime_now() - flow_stat_vtime < FLOW_VTIME_CREEP_NS)
+		flow_advance_vtime_now(flow_stat_vtime + FLOW_STAT_INTERVAL_NS);
 	flow_stat_vtime = flow_vtime_now();
 }
 

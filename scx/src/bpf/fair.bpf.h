@@ -7,8 +7,9 @@
  * computing without a break. The system virtual time follows the tasks
  * that run in short bursts. A task that sleeps a lot falls behind it and
  * gets a bounded credit when it wakes up, while a task that keeps the CPU
- * busy runs ahead of it, by a bounded amount, and therefore behind
- * everybody that waited.
+ * busy runs ahead of it, by an amount bounded by its weight, and therefore
+ * behind everybody that waited. Tasks that compute all the time end up at
+ * that bound, so it is what splits a CPU between them by their nice values.
  *
  * The deadline of a task is its virtual time plus an offset: a full slice
  * plus the length of the current burst, divided by the latency criticality.
@@ -103,6 +104,12 @@ static __always_inline u64 flow_task_weight(const struct task_struct *p)
 static __always_inline u64 flow_by_weight(const struct task_struct *p, u64 ran)
 {
 	return ran * FLOW_WEIGHT_DFLT / flow_task_weight(p);
+}
+
+/* The CPU time of @p that @vtime of virtual time stands for. */
+static __always_inline u64 flow_from_weight(const struct task_struct *p, u64 vtime)
+{
+	return vtime * flow_task_weight(p) / FLOW_WEIGHT_DFLT;
 }
 
 static __always_inline u32 flow_log2_u64(u64 v)
@@ -404,16 +411,20 @@ static __always_inline u64 flow_allowed_wait(const struct flow_task_ctx *t)
 }
 
 /*
- * Keep the virtual time of @t within FLOW_VTIME_LAG_NS of the system
- * virtual time, or within FLOW_VTIME_LEAD_NS ahead of it while cgroups
- * compete. The lower bound caps the credit of a task that slept, the
- * upper bound caps how far a task that kept computing can fall behind the
- * others.
+ * Keep the virtual time of @p at most FLOW_VTIME_LAG_NS behind the system
+ * virtual time, and ahead of it by no more than the charge for
+ * FLOW_VTIME_LAG_NS of CPU time at its weight, or for FLOW_VTIME_LEAD_NS
+ * while cgroups compete. The lower bound caps the credit of a task that
+ * slept, the upper bound caps how far a task that kept computing can fall
+ * behind the others. The charge of such a task is mostly larger than the
+ * upper bound, so a bound that left out the weight would put every such
+ * task at the same place, whatever its nice value.
  */
-static __always_inline void flow_clamp_vtime(struct flow_task_ctx *t)
+static __always_inline void flow_clamp_vtime(const struct task_struct *p,
+					     struct flow_task_ctx *t)
 {
 	u64 vtime_now = flow_vtime_now();
-	u64 lead = flow_cgrp_active() ? FLOW_VTIME_LEAD_NS : FLOW_VTIME_LAG_NS;
+	u64 lead = flow_by_weight(p, flow_cgrp_active() ? FLOW_VTIME_LEAD_NS : FLOW_VTIME_LAG_NS);
 
 	if (time_before(t->vtime, vtime_now - FLOW_VTIME_LAG_NS))
 		t->vtime = vtime_now - FLOW_VTIME_LAG_NS;
@@ -431,7 +442,7 @@ static u64 flow_score_task(const struct task_struct *p, struct flow_task_ctx *t)
 	t->lat_cri = flow_calc_lat_cri(p, t);
 	t->lat_cri_waker = 0;
 	t->lat_cri_wakee = 0;
-	flow_clamp_vtime(t);
+	flow_clamp_vtime(p, t);
 	return flow_deadline(t, t->vtime, flow_acc(t));
 }
 
@@ -446,7 +457,7 @@ static __always_inline u64 flow_handoff_deadline(const struct task_struct *p,
 {
 	flow_restart_burst(t);
 	if (now - t->score_clk < FLOW_RESCORE_NS) {
-		flow_clamp_vtime(t);
+		flow_clamp_vtime(p, t);
 		return flow_deadline(t, t->vtime, 0);
 	}
 	t->score_clk = now;
