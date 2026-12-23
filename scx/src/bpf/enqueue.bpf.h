@@ -6,8 +6,10 @@
  * the DSQ of the LLC of its CPU, both ordered by virtual deadline. The last
  * runnable task of a CPU goes back to the local DSQ of that CPU, or when
  * the CPUs differ in capacity, may move from one of the fastest CPUs to an
- * idle slower one if it computes for long, see flow_hog_move(). Every path
- * through ops.enqueue() queues the task exactly once.
+ * idle slower one if it computes for long, see flow_hog_move(). A kernel
+ * thread with short bursts may go straight to the CPU of a task that is not
+ * latency critical instead, see kthread.bpf.h. Every path through
+ * ops.enqueue() queues the task exactly once.
  *
  * After the insert, flow looks for a CPU for the task. It wakes up an idle
  * one, or failing that, interrupts a hog or asks a less latency critical
@@ -27,6 +29,7 @@
 #include "fair.bpf.h"
 #include "placement.bpf.h"
 #include "preempt.bpf.h"
+#include "kthread.bpf.h"
 
 static __always_inline void flow_clear_pinned(struct flow_task_ctx *t)
 {
@@ -142,6 +145,8 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 		}
 	}
 
+	/* What was granted for an earlier run does not carry over. */
+	flow_clear_flag(t, FLOW_FLAG_GRANTED);
 	pinned = flow_is_pinned(p);
 	llc = flow_llc_of(cpu);
 	deadline = flow_score_task(p, t);
@@ -165,6 +170,9 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 		flow_insert_local(p, slice, deadline, enq_flags);
 		return;
 	}
+
+	if (flow_kthread_grant(p, t, cpu, llc, pinned, deadline, enq_flags))
+		return;
 
 	if (pinned) {
 		flow_mark_pinned(t, cpu);

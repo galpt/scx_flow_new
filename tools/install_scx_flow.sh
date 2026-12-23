@@ -10,11 +10,11 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_DIR="${REPO_DIR}/scx"
 WS="${1:-/tmp/scx-workspace}"
 BIN="scx_flow"
-VER="5.3.16"
+VER="5.3.18"
 # The workspace commit is pinned and matches the one CI uses. CI fetches
 # it from sched-ext/scx, the installer from the galpt/scx mirror, and the
 # check after the fetch refuses any other commit.
-SCX_REF="2d1c1021a8bb9e945e151b055e1dcea812a6b8bf"
+SCX_REF="7a7df9fe3a4a2662eb4ba2911a6914bf78ec2d24"
 FORK="https://github.com/galpt/scx"
 
 need() {

@@ -134,6 +134,15 @@ enum flow_tunables {
 	 */
 	FLOW_DUE_LEAD_NS		= 50000,	/* 50 us */
 
+	/*
+	 * The most CPU time of one grant to a kernel thread, the share of a CPU
+	 * that all grants together may take, one part in FLOW_KTHREAD_SHARE,
+	 * and how far the budget may run ahead of now, see kthread.bpf.h.
+	 */
+	FLOW_KTHREAD_SLICE_NS		= 100000,	/* 100 us */
+	FLOW_KTHREAD_SHARE		= 10,
+	FLOW_KTHREAD_BURST_NS		= 4000000,	/* 4 ms */
+
 	/* How often a task that keeps taking over CPUs is scored again. */
 	FLOW_RESCORE_NS			= 1000000,	/* 1 ms */
 
@@ -174,6 +183,8 @@ enum flow_task_flags {
 	FLOW_FLAG_GAVE_WAY		= 1 << 6,	/* gave way to a task */
 	/* moved back in its queue once */
 	FLOW_FLAG_MOVED_BACK		= 1 << 7,
+	/* runs on a grant to a kernel thread */
+	FLOW_FLAG_GRANTED		= 1 << 8,
 };
 
 #define FLOW_CPUPERF_IDLE	(SCX_CPUPERF_ONE / 2)
@@ -238,6 +249,8 @@ struct flow_cpu_state {
 	u64	slice_end_clk;		/* slice timer deadline, 0 if unset */
 	u64	lat_crit_clk;		/* last start of a critical task */
 	u32	fast_wake;		/* keep out of deep idle, pmqos.rs */
+	/* kernel thread budget, see kthread.bpf.h */
+	u64	kthread_clk;
 } __attribute__((aligned(64)));
 
 /*
@@ -688,6 +701,28 @@ static __always_inline u32 flow_cs_take_max_lat_cri(struct flow_cpu_state *cs)
 static __always_inline u32 flow_cs_take_idled(struct flow_cpu_state *cs)
 {
 	return __atomic_exchange_n(&cs->idled, 0, __ATOMIC_RELAXED);
+}
+
+/*
+ * Take one grant for a kernel thread from the budget of @cs at @now, see
+ * kthread.bpf.h. Returns false if there is none.
+ */
+static __always_inline bool flow_cs_take_grant(struct flow_cpu_state *cs, u64 now)
+{
+	u32 i;
+
+	bpf_for(i, 0, FLOW_CLOCK_RETRIES) {
+		u64 clk = READ_ONCE(cs->kthread_clk);
+		u64 from = time_after(clk, now) ? clk : now;
+
+		if (from - now > FLOW_KTHREAD_BURST_NS)
+			return false;
+		if (__sync_bool_compare_and_swap(&cs->kthread_clk, clk,
+						 from + FLOW_KTHREAD_SLICE_NS *
+							FLOW_KTHREAD_SHARE))
+			return true;
+	}
+	return false;
 }
 
 /*

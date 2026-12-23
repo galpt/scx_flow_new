@@ -12,7 +12,9 @@
  * victim is interrupted as well, since a whole tick can pass before it
  * looks at its slice again. A task whose bursts are shorter than a maximum
  * slice and that wakes up while every CPU computes interrupts a CPU whose
- * task has been computing for a long time instead, right away.
+ * task has been computing for a long time instead, right away. That holds
+ * as well when the kernel hands back a wakeup that was sent to a CPU which
+ * could not run it at once, see flow_is_wakeup().
  *
  * A queued task is due to run within the wait its deadline allows, see
  * flow_allowed_wait(), and it missed its deadline if it starts later. A
@@ -45,6 +47,9 @@
  * whatever their deadlines. Without that, a game thread under taskset
  * waits behind workers and background threads that any other CPU could
  * have run, see flow_owner_waits().
+ *
+ * Kernel threads with short bursts get a bounded turn of their own, see
+ * kthread.bpf.h.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -489,6 +494,19 @@ static __always_inline void flow_kick_preempt(s32 cpu)
 }
 
 /*
+ * @p wakes up: it is queued as a wakeup, or the kernel hands back the one that
+ * ops.select_cpu() sent to a CPU which could not run it at once, see
+ * SCX_ENQ_IMMED. Tasks that are queued again for other reasons, such as a
+ * realtime task taking their CPU while they ran, do not count.
+ */
+static __always_inline bool flow_is_wakeup(const struct task_struct *p, u64 enq_flags)
+{
+	return (enq_flags & SCX_ENQ_WAKEUP) ||
+	       ((enq_flags & SCX_ENQ_REENQ) &&
+		(p->scx.flags & SCX_TASK_REENQ_REASON_MASK) == SCX_TASK_REENQ_IMMED);
+}
+
+/*
  * A task that runs in short bursts and wakes up while every CPU computes
  * would wait up to a tick for a CPU. It would get that CPU time at the tick
  * anyway, so the first hog among @cpu and a few random CPUs of the LLC is
@@ -500,13 +518,13 @@ static __always_inline void flow_kick_preempt(s32 cpu)
  * well.
  */
 static bool flow_preempt_hog(struct task_struct *p, const struct flow_task_ctx *t, s32 cpu,
-			     u32 llc, bool pinned, u64 enq_flags)
+			     bool pinned, u64 enq_flags)
 {
 	struct bpf_cpumask *llc_mask;
 	u64 now;
 	u32 i;
 
-	if (!(enq_flags & SCX_ENQ_WAKEUP) ||
+	if (!flow_is_wakeup(p, enq_flags) ||
 	    flow_ewma_burst_avg(&t->ewma) >= FLOW_SLICE_MAX_NS)
 		return false;
 
@@ -516,7 +534,7 @@ static bool flow_preempt_hog(struct task_struct *p, const struct flow_task_ctx *
 		return true;
 	}
 
-	llc_mask = flow_llc_mask(llc);
+	llc_mask = flow_llc_mask(flow_llc_of(cpu));
 	if (!llc_mask || pinned)
 		return false;
 	bpf_for(i, 0, FLOW_VICTIM_PROBES) {
@@ -647,7 +665,7 @@ static __always_inline void flow_find_cpu_for(struct task_struct *p, struct flow
 		return;
 	if (!pinned && flow_is_urgent(t))
 		flow_arm_due(llc, flow_due(t));
-	if (flow_preempt_hog(p, t, cpu, llc, pinned, enq_flags))
+	if (flow_preempt_hog(p, t, cpu, pinned, enq_flags))
 		return;
 	flow_try_preempt(p, t, cpu, pinned, flow_lat_cri(t));
 }

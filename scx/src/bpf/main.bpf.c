@@ -27,6 +27,7 @@ UEI_DEFINE(uei);
 #include "stats.bpf.h"
 #include "placement.bpf.h"
 #include "preempt.bpf.h"
+#include "kthread.bpf.h"
 #include "enqueue.bpf.h"
 #include "dispatch.bpf.h"
 

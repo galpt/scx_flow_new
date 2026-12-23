@@ -62,7 +62,8 @@ static __always_inline bool flow_is_pinned(const struct task_struct *p)
  * @p is a user thread that may only run on one CPU, as a game thread that
  * was bound with taskset is. That CPU is the only one it can get, so it
  * owns the CPU, see flow_owner_waits(). Kernel threads bound to a CPU do
- * not count, as they wake up far too often to move other tasks away. Nor
+ * not count, as they wake up far too often to move other tasks away for as
+ * long as they run; they get short grants instead, see kthread.bpf.h. Nor
  * does a task that was preempted while it had migration disabled, which
  * the kernel binds to its CPU only until it runs again.
  */

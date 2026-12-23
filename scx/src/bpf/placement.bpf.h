@@ -38,18 +38,41 @@
 #include "maps.bpf.h"
 #include "fair.bpf.h"
 
+/*
+ * Where the preempt count keeps the hard interrupt and NMI counts. Kernel 7.3
+ * moved them to the top byte, which the helpers for the older layout do not
+ * read. The highest bit is left out, as some architectures keep the request
+ * to reschedule there.
+ */
+enum flow_hardirq_masks {
+	FLOW_HARDIRQ_MASK_OLD		= 0x00ff0000,
+	FLOW_HARDIRQ_MASK		= 0x7f000000,
+};
+
+/*
+ * The interrupt that the current wakeup comes from, as a task flag, or zero
+ * when the running task wakes up the other one itself.
+ */
+static __always_inline u32 flow_irq_wakeup(void)
+{
+	u32 hard = LINUX_KERNEL_VERSION >= KERNEL_VERSION(7, 3, 0) ? FLOW_HARDIRQ_MASK :
+								     FLOW_HARDIRQ_MASK_OLD;
+
+	if (get_preempt_count() & hard)
+		return FLOW_FLAG_HARDIRQ_WAKEUP;
+	if (bpf_in_serving_softirq())
+		return FLOW_FLAG_SOFTIRQ_WAKEUP;
+	return 0;
+}
+
 static __always_inline void flow_tag_wakeup(struct flow_task_ctx *t, u64 wake_flags)
 {
 	u32 flags = t->flags & ~(FLOW_FLAG_SYNC_WAKEUP | FLOW_FLAG_HARDIRQ_WAKEUP |
-				 FLOW_FLAG_SOFTIRQ_WAKEUP);
+				 FLOW_FLAG_SOFTIRQ_WAKEUP | FLOW_FLAG_GRANTED);
 
 	if (wake_flags & SCX_WAKE_SYNC)
 		flags |= FLOW_FLAG_SYNC_WAKEUP;
-	if (bpf_in_hardirq() || bpf_in_nmi())
-		flags |= FLOW_FLAG_HARDIRQ_WAKEUP;
-	else if (bpf_in_serving_softirq())
-		flags |= FLOW_FLAG_SOFTIRQ_WAKEUP;
-	t->flags = flags;
+	t->flags = flags | flow_irq_wakeup();
 }
 
 static bool flow_wants_big_cache(const struct flow_task_ctx *t, s32 prev_cpu)
@@ -396,11 +419,14 @@ static __always_inline void flow_wake_task(struct task_struct *p, struct flow_ta
 /*
  * The task running here, which wakes up another one when called from a
  * wakeup, and its context. The context is NULL for a task without one, such
- * as the idle task.
+ * as the idle task, and for a wakeup from an interrupt, which the running
+ * task has no part in.
  */
 static __always_inline struct flow_task_ctx *flow_waker_ctx(struct task_struct **waker)
 {
 	*waker = bpf_get_current_task_btf();
+	if (flow_irq_wakeup())
+		return NULL;
 	return flow_task_ctx(*waker);
 }
 

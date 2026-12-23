@@ -27,7 +27,7 @@ workspace at `scheds/experimental/scx_flow` and builds there.
 Copy `scx` into a workspace checkout and build there.
 Scheduler behavior is documented in `scx/README.md`.
 The installer pins fork
-`2d1c1021a8bb9e945e151b055e1dcea812a6b8bf`.
+`7a7df9fe3a4a2662eb4ba2911a6914bf78ec2d24`.
 
 ```bash
 sudo bash tools/install_scx_flow.sh /tmp/scx-workspace

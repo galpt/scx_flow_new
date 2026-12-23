@@ -95,7 +95,8 @@ static bool flow_consume_local(s32 cpu, u32 llc)
  * set, @prev only keeps the CPU while nothing queued for @cpu, in its own
  * DSQ or for @llc, is due before it, which spares a switch and a likely
  * move to another core, and not at all right after it gave way in
- * sched_yield(), see flow_yield(), or while the owner of @cpu waits for
+ * sched_yield(), see flow_yield(), or once it used up what a kernel thread
+ * was granted, see flow_kthread_grant(), or while the owner of @cpu waits for
  * it and @prev could run elsewhere, see flow_owner_waits(). When the CPUs
  * differ in capacity, a hog that should leave one of the fastest CPUs
  * never keeps it, see flow_hog_leaves(), and moves when it is queued.
@@ -111,7 +112,7 @@ static bool flow_keep_prev(s32 cpu, u32 llc, struct task_struct *prev, bool alwa
 	    !bpf_cpumask_test_cpu(cpu, prev->cpus_ptr))
 		return false;
 	t = flow_task_ctx(prev);
-	if (!t || (!always && flow_take_flag(t, FLOW_FLAG_GAVE_WAY)))
+	if (!t || (!always && flow_take_flag(t, FLOW_FLAG_GAVE_WAY | FLOW_FLAG_GRANTED)))
 		return false;
 	if (!always && !flow_is_pinned(prev) && flow_owner_waits(cpu))
 		return false;

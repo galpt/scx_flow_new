@@ -27,6 +27,8 @@ Each CPU splits a budget of 10 ms among the tasks waiting for it, with extra tim
 
 An urgent task that is queued behind a running one shortens that task's slice and interrupts its CPU, both when it is queued and again when its deadline arrives. A thread that calls `sched_yield()` hands its CPU to a task that is due sooner.
 
+Kernel threads such as `ksoftirqd` and the `kworker` threads finish work that other tasks wait for. One that runs in short bursts and finds no idle CPU may run at once, for up to 100 µs, on the CPU of a task that is not urgent. All such turns together take at most about a tenth of each CPU.
+
 ### Power and hybrid processors
 
 CPUs that recently ran a latency critical task are kept out of deep idle states, which take longer to wake from. Busy CPUs ask for the highest frequency, and CPUs that have been idle for a while ask for half of it. On [hybrid processors](https://en.wikipedia.org/wiki/Heterogeneous_computing) with fast and slow cores, latency critical tasks prefer the fast cores and long-running tasks prefer the slow ones.
