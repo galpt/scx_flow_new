@@ -3,18 +3,17 @@
  * Preemption for the flow scheduler.
  *
  * After a task is queued, flow looks for an idle CPU to wake up. If there
- * is none and the task is urgent enough, it asks the running task with the
- * lowest latency criticality in the LLC to give up its CPU. The request
- * shortens the slice of that task instead of sending an IPI, so the CPU
- * switches at its next scheduling point. Each CPU publishes the latency
- * criticality of its task and when that task is expected to stop, and an
- * enqueue claims its victim by clearing that stamp, and the CPU of the
- * victim is interrupted as well, since a whole tick can pass before it
- * looks at its slice again. A task whose bursts are shorter than a maximum
- * slice and that wakes up while every CPU computes interrupts a CPU whose
- * task has been computing for a long time instead, right away. That holds
- * as well when the kernel hands back a wakeup that was sent to a CPU which
- * could not run it at once, see flow_is_wakeup().
+ * is none and the task is urgent enough, it asks a running task with a
+ * lower latency criticality to give up its CPU, the lower of two candidates
+ * found on a few CPUs of the LLC. Each CPU publishes the latency
+ * criticality of its task and when that task is expected to stop. An
+ * enqueue claims its victim by clearing that stamp, shortens the slice of
+ * its task and interrupts the CPU, since a whole tick can pass before the
+ * task looks at its slice again. A task whose bursts are shorter than a
+ * maximum slice and that wakes up while every CPU computes interrupts a CPU
+ * whose task has been computing for a long time instead, right away. That
+ * holds as well when the kernel hands back a wakeup that was sent to a CPU
+ * which could not run it at once, see flow_is_wakeup().
  *
  * A queued task is due to run within the wait its deadline allows, see
  * flow_allowed_wait(), and it missed its deadline if it starts later. A
@@ -650,8 +649,8 @@ static __always_inline bool flow_tick_preempt(struct task_struct *p,
 /*
  * @p was just queued for @cpu of @llc. Wake up an idle CPU for it, or
  * failing that, interrupt a hog or ask a victim to give up its CPU. A
- * latency critical owner that wakes up takes its CPU back from a task
- * that can go to an idle CPU, see flow_evict_for_owner(). A latency
+ * latency critical owner that is queued as a wakeup takes its CPU back from
+ * a task that can go to an idle CPU, see flow_evict_for_owner(). A latency
  * critical task in the queue of the LLC is also watched by the due timer,
  * in case it still waits when it is due.
  */

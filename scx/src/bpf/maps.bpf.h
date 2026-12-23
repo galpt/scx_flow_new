@@ -147,8 +147,8 @@ enum flow_tunables {
 	FLOW_RESCORE_NS			= 1000000,	/* 1 ms */
 
 	/*
-	 * How far a task must run ahead before it moves the system virtual
-	 * time.
+	 * With --helicoprion, how far a task must run ahead before it moves the
+	 * system virtual time.
 	 */
 	FLOW_VTIME_GRAIN_NS		= 50000,	/* 50 us */
 

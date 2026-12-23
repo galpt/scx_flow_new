@@ -7,17 +7,20 @@
  * tasks that wait for its CPU, counted right then from the DSQ of the CPU
  * and its share of the DSQ of its LLC. The slices of a CPU and of the tasks
  * waiting for it then add up to at most the budget, unless so many wait
- * that the minimum slice takes over. Tasks are queued with the longest
- * slice there is and ops.running() cuts it to size, see flow_calc_slice().
- * The split goes by count rather than by weight: the weight already sets
- * how fast a task is charged virtual time, and so how often it runs, and
- * splitting by weight as well would count it twice.
+ * that the minimum slice takes over. Grants to kernel threads come on top
+ * of the budget, see kthread.bpf.h. Tasks are mostly queued with the
+ * longest slice there is and ops.running() cuts it to size, see
+ * flow_calc_slice(). The split goes by count rather than by weight: the
+ * weight already sets how fast a task is charged virtual time, and so how
+ * often it runs, and splitting by weight as well would count it twice.
  *
  * The kernel looks at a slice only at a tick or when the task stops, so
  * a slice could run up to a tick too long, and the budget of a busy CPU
  * would stretch by a tick for every task that waits. A timer of each CPU
- * ends every slice on time instead, whatever the tick rate, see
- * flow_time_slice().
+ * ends a slice on time instead, whatever the tick rate, see
+ * flow_time_slice(). A slice that is shortened while its task runs, as by
+ * flow_trim_for_pinned(), is not timed again and ends at the first tick
+ * after it runs out.
  *
  * When the CPUs differ in capacity, CPU time counts as the work it got
  * done, see flow_work_on(), and flow_time_on() turns work back into the

@@ -2,15 +2,17 @@
 /*
  * Dispatch and task lifecycle for the flow scheduler.
  *
- * A CPU first serves the fallback DSQ, which only holds the rare tasks
- * without a context, then the tasks pinned to it, then its own LLC, then
- * the other LLCs of its node and finally remote LLCs. A task of its own
- * LLC that is due well before the pinned tasks goes first, so pinned tasks
- * cannot starve the LLC, unless the first of them is a latency critical
- * user thread bound to the CPU, see flow_owner_waits(). When nothing is
- * queued anywhere and the previous task still wants to run, it keeps the
- * CPU with a fresh slice. A task that calls sched_yield() gives its CPU to
- * a waiting task that is due before it, see flow_yield().
+ * A CPU keeps its previous task while that one wants to run and nothing
+ * waiting for the CPU is due before it, see flow_keep_prev(). Otherwise it
+ * serves the fallback DSQ, which only holds the rare tasks without a
+ * context, then the tasks pinned to it, then its own LLC, then the other
+ * LLCs of its node and finally remote LLCs. A task of its own LLC that is
+ * due well before the pinned tasks goes first, so pinned tasks cannot
+ * starve the LLC, unless the first of them is a latency critical user
+ * thread bound to the CPU, see flow_owner_waits(). When the CPU finds
+ * nothing to take and the previous task still wants to run, that task keeps
+ * the CPU with a fresh slice. A task that calls sched_yield() gives its CPU
+ * to a waiting task that is due before it, see flow_yield().
  *
  * Runtime is charged when a task stops running, from the CPU time that the
  * kernel accounted for the run, as the work done in it when the CPUs differ
@@ -200,11 +202,11 @@ void BPF_STRUCT_OPS(flow_running, struct task_struct *p)
 	late = flow_check_due(t, now);
 	flow_cs_set_lat_cri(cs, flow_lat_cri(t));
 	/*
-	 * Tasks are queued with the longest slice there is, or a shorter one
-	 * that a hand-off of --helicoprion chose, and get their share of the
-	 * budget of @cpu here, see slice.bpf.h. A latency critical task that
-	 * starts late ends its slice in time for the next one, see
-	 * flow_late_slice().
+	 * Tasks are mostly queued with the longest slice there is. A hand-off
+	 * of --helicoprion, a grant to a kernel thread and the fallback DSQ
+	 * choose a shorter one. All get at most their share of the budget of
+	 * @cpu here, see slice.bpf.h. A latency critical task that starts late
+	 * ends its slice in time for the next one, see flow_late_slice().
 	 */
 	slice = flow_min(p->scx.slice, flow_calc_slice(t, cpu));
 	if (late)

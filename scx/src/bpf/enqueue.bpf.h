@@ -11,12 +11,15 @@
  * latency critical instead, see kthread.bpf.h. Every path through
  * ops.enqueue() queues the task exactly once.
  *
- * After the insert, flow looks for a CPU for the task. It wakes up an idle
- * one, or failing that, interrupts a hog or asks a less latency critical
- * task to give up its CPU, see preempt.bpf.h.
+ * After an insert into the DSQ of a CPU or an LLC, flow looks for a CPU for
+ * the task, unless it is the last runnable one of its CPU or it gave way in
+ * a hand-off. It wakes up an idle one, or failing that, interrupts a hog or
+ * asks a less latency critical task to give up its CPU, see preempt.bpf.h.
  *
  * When a realtime or deadline task takes a CPU, the tasks waiting in its
- * local DSQ are queued again from ops.cpu_release(), like any other task.
+ * local DSQ are queued again from ops.cpu_release(), like any other task. A
+ * task that was sent to a CPU which could not run it at once is handed back
+ * to ops.enqueue() as well, see SCX_ENQ_IMMED.
  * ops.runnable(), ops.quiescent() and ops.disable() keep track of wakers,
  * bursts and pinned tasks as tasks come and go.
  *
@@ -58,7 +61,8 @@ static __always_inline void flow_mark_pinned(struct flow_task_ctx *t, s32 cpu)
 
 /*
  * A wakeup starts a new burst. The kernel activates a wakeup on the CPU
- * that asks for it, so the task running here is taken as the waker of @p.
+ * that asks for it, so the task running here is taken as the waker of @p,
+ * unless the wakeup comes from an interrupt, see flow_waker_ctx().
  */
 void BPF_STRUCT_OPS(flow_runnable, struct task_struct *p, u64 enq_flags)
 {
@@ -124,7 +128,8 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 	 * With --helicoprion, the work of ops.runnable() and ops.stopping() is
 	 * done here for tasks that did not go through ops.select_cpu(), see
 	 * flow_wake_task(). The first time a task is queued, or when the kernel
-	 * queues it again from ops.cpu_release(), it was not preempted.
+	 * hands it back, as from ops.cpu_release() or for SCX_ENQ_IMMED, it was
+	 * not preempted.
 	 */
 	fresh = flow_take_flag(t, FLOW_FLAG_NEW);
 	if (flow_helicoprion) {

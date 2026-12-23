@@ -9,7 +9,7 @@
 
 ### Queues
 
-Each [last-level cache](https://en.wikipedia.org/wiki/CPU_cache#Multi-level_caches) (LLC) owns one queue for the tasks that may run on any of its CPUs, ordered by *virtual deadline*. Each CPU also owns one queue for tasks that are pinned to it, and a single first-in, first-out queue serves as a fallback.
+Each [last-level cache](https://en.wikipedia.org/wiki/CPU_cache#Multi-level_caches) (LLC) owns one queue for the tasks that may run on any of its CPUs, ordered by *virtual deadline*. Each CPU also owns one queue for tasks that are pinned to it, which the helicoprion mode uses for hand-offs as well, and a single first-in, first-out queue serves as a fallback.
 
 ### Latency score
 
@@ -17,17 +17,17 @@ A task's score grows with how often it wakes up and shrinks with how long it run
 
 ### Placement
 
-When a task wakes up, scx_flow claims an idle CPU atomically, so two CPUs never pick the same one, and it prefers a CPU whose whole core is idle. It looks first in the largest L3 cache (for latency critical tasks), then in the same core group, the same LLC and the same NUMA node. A task that wins an idle CPU is dispatched straight to it, and a task that is still running when its slice ends simply continues if nothing else is waiting.
+When a task wakes up, scx_flow claims an idle CPU atomically, so two CPUs never pick the same one, and it prefers a CPU whose whole core is idle. It looks first in the largest L3 cache (for latency critical tasks), then in the same core group, the same LLC and the same NUMA node. A task that wins an idle CPU is dispatched straight to it. If that CPU cannot run it at once, the kernel hands it back and it is queued like any other task. A task that is still running when its slice ends simply continues if nothing else is waiting.
 
 ### Time slices
 
-Each CPU splits a budget of 10 ms among the tasks waiting for it, with extra time for tasks that run long frames. A timer ends every slice on time, whatever the kernel's tick rate.
+Each CPU splits a budget of 10 ms among the tasks waiting for it, with extra time for a task that runs long frames while none waits. A timer ends each slice on time, whatever the kernel's tick rate. A slice that is cut short while its task runs ends at the first tick after it runs out.
 
 ### Preemption
 
 An urgent task that is queued behind a running one shortens that task's slice and interrupts its CPU, both when it is queued and again when its deadline arrives. A thread that calls `sched_yield()` hands its CPU to a task that is due sooner.
 
-Kernel threads such as `ksoftirqd` and the `kworker` threads finish work that other tasks wait for. One that runs in short bursts and finds no idle CPU may run at once, for up to 100 µs, on the CPU of a task that is not urgent. All such turns together take at most about a tenth of each CPU.
+Kernel threads such as `ksoftirqd` and the `kworker` threads finish work that other tasks wait for. One that runs in short bursts and finds no idle CPU when it wakes up may run at once, for up to 100 µs, on the CPU of a task that is not urgent. All such turns together take at most about a tenth of each CPU.
 
 ### Power and hybrid processors
 

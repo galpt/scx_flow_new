@@ -21,14 +21,16 @@
  * tried.
  *
  * A wakeup that wins an idle CPU goes straight to its local DSQ, and the
- * kernel then skips ops.enqueue() for that wakeup. With --helicoprion, the
- * partner of a waker with tiny bursts tries to take over the CPU of the
- * waker first, see flow_sync_handoff(), and then the idle hardware thread
- * next to it.
+ * kernel then skips ops.enqueue() for that wakeup, unless the CPU cannot
+ * run the task at once, when it hands it back to ops.enqueue(), see
+ * SCX_ENQ_IMMED. With --helicoprion, the partner of a waker with tiny bursts
+ * tries to take over the CPU of the waker first, see flow_sync_handoff(),
+ * and then the idle hardware thread next to it.
  *
- * A task that is queued does not get a CPU picked here, except a hog that
- * leaves one of the fastest CPUs for an idle slower one, see
- * flow_hog_move().
+ * A task that is queued is not moved to a CPU here, except a hog that leaves
+ * one of the fastest CPUs for an idle slower one, see flow_hog_move(). For
+ * the others, flow_kick_idle() may use the same picker to wake up an idle
+ * CPU.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -399,7 +401,8 @@ static __always_inline void flow_forget_partner(struct flow_task_ctx *t)
  * about a tenth. Their work is done here instead, when @waker wakes up @p
  * at @now: the CPU time that @p used since it was last charged is charged,
  * the burst that its sleep ended is folded in and the two tasks are
- * linked. @wt is NULL when @waker has no context, as the idle task does.
+ * linked. @wt is NULL when @waker has no context, as the idle task does, or
+ * when the wakeup comes from an interrupt.
  */
 static __always_inline void flow_wake_task(struct task_struct *p, struct flow_task_ctx *t,
 					   struct task_struct *waker, struct flow_task_ctx *wt,

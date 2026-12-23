@@ -22,8 +22,8 @@ enum flow_consts {
  * per LLC when it reports.
  */
 enum flow_stat_idx {
-	FLOW_STAT_DISPATCHED,	/* moved from a flow queue to a local DSQ */
-	FLOW_STAT_DIRECT,	/* sent to an idle CPU straight from wakeup */
+	FLOW_STAT_DISPATCHED,	/* moved to a local DSQ by ops.dispatch() */
+	FLOW_STAT_DIRECT,	/* sent to an idle CPU, even if handed back */
 	FLOW_STAT_STEAL,	/* pulled from the queues of another LLC */
 	FLOW_STAT_FALLBACK,	/* inserted into the fallback DSQ */
 	FLOW_STAT_KICK_IDLE,	/* idle CPU woken up after an enqueue */

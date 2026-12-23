@@ -10,12 +10,15 @@ workspace at `scheds/experimental/scx_flow` and builds there.
 - `scx/build.rs` build helper
 - `scx/src/bpf/intf.h` definitions shared with userspace
 - `scx/src/bpf/main.bpf.c` entry point and ops table
-- `scx/src/bpf/` nine area headers in one directory
+- `scx/src/bpf/` ten area headers in one directory
 - `scx/src/main.rs`, `scx/src/run.rs` frontend and run loop
 - `scx/src/cli.rs` options and modes
 - `scx/src/topology.rs`, `scx/src/cache.rs`, `scx/src/capacity.rs` topology, cache sizes and CPU capacity
 - `scx/src/pmqos.rs` idle state limits
-- `scx/src/stats.rs`, `scx/src/metrics.rs` counters and server view
+- `scx/src/freqcap.rs` optional cap on the CPU clock
+- `scx/src/owner.rs` files that hold saved limits
+- `scx/src/loglines.rs` startup log lines with a summary
+- `scx/src/stats.rs`, `scx/src/metrics.rs` counters and the statistics they report
 - `scx/src/bpf_intf.rs`, `scx/src/bpf_skel.rs` generated bindings and skeleton
 - `scx/README.md` scheduler behavior
 - `tools/install_scx_flow.sh` overlay build installer

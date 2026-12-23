@@ -4,12 +4,13 @@
  *
  * Threads such as ksoftirqd and the workqueue workers finish work that user
  * tasks wait for, in runs that are usually very short. A kernel thread with
- * short bursts that wakes up and finds no idle CPU is put straight onto the
- * CPU of a task that is not latency critical: its own CPU when it is bound
- * to one, else a victim as in preempt.bpf.h. It runs there for at most
- * FLOW_KTHREAD_SLICE_NS, and whatever it has left to do is scheduled like
- * the work of any other task. While the task on that CPU is latency
- * critical, or the CPU is out of budget, the thread is queued as usual.
+ * short bursts that is woken up and queued, as it finds no idle CPU, is put
+ * straight onto the CPU of a task that is not latency critical: its own CPU
+ * when it is bound to one, else a victim as in preempt.bpf.h. It runs there
+ * for at most FLOW_KTHREAD_SLICE_NS, and whatever it has left to do is
+ * scheduled like the work of any other task. While the task on that CPU is
+ * latency critical, or the CPU is out of budget, the thread is queued as
+ * usual. So is a wakeup that the kernel hands back, see SCX_ENQ_IMMED.
  *
  * The budget of a CPU bounds how much it can run ahead of its other tasks.
  * It is the time stamp kthread_clk. A grant moves it forward from the later

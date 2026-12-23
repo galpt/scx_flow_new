@@ -27,7 +27,8 @@ env:
   SCCACHE_GHA_ENABLED: "true"
   # Pinned upstream workspace ref (sched-ext/scx main as of 2026-12-20).
   # Bump deliberately after verifying the overlay still builds; the
-  # overlay needs scx_* 2.0.0 and libbpf-rs 0.27.2 from the workspace.
+  # overlay needs scx_stats 2.0.0 and scx_utils 1.1.5 from the workspace,
+  # and libbpf-rs 0.27.2.
   SCX_REF: 7a7df9fe3a4a2662eb4ba2911a6914bf78ec2d24
 
 jobs:

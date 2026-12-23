@@ -20,7 +20,8 @@
  * Latency criticality rewards tasks that sleep often, wake up other tasks
  * often and run briefly once awake. Each factor goes through a binary
  * logarithm so that no single one dominates. A waker and its wakee share
- * part of their score, which keeps a producer and its consumers close.
+ * part of their score, which keeps a producer and its consumers close. A
+ * wakeup from an interrupt links no tasks.
  *
  * When the CPUs differ in capacity, CPU time counts as the work it got
  * done, see flow_work_on(): a millisecond on a core of half the capacity

@@ -85,8 +85,10 @@ pub(crate) enum RunEnd {
 struct LoadConfig {
     mode: Mode,
     nr_cpus: usize,
-    /// The online CPUs. The slice and the boost spread the work over them,
-    /// and the statistics timer only looks at them.
+    /// The online CPUs. The BPF program counts the CPUs of each LLC among
+    /// them, to split the LLC queue into a share for each, and their number
+    /// tells whether cgroups compete. The statistics timer, the capacities
+    /// and the idle state limits only cover these CPUs.
     online: Vec<usize>,
     host: Option<Host>,
     tables: Option<BpfTopology>,
