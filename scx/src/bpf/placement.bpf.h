@@ -27,10 +27,12 @@
  * tries to take over the CPU of the waker first, see flow_sync_handoff(),
  * and then the idle hardware thread next to it.
  *
- * A task that is queued is not moved to a CPU here, except a hog that leaves
- * one of the fastest CPUs for an idle slower one, see flow_hog_move(). For
- * the others, flow_kick_idle() may use the same picker to wake up an idle
- * CPU.
+ * A task that is queued is not moved to a CPU here, except a hog that
+ * moves between kinds of core, see flow_hog_move(): it leaves one of the
+ * fastest CPUs for an idle slower one when the fast cores fill up, or goes
+ * from a slower CPU to an idle fast core that the statistics timer found, see
+ * flow_pull_hog(). For the others, flow_kick_idle() may use the same picker
+ * to wake up an idle CPU.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -150,12 +152,13 @@ static __always_inline bool flow_short_sleeper(const struct flow_task_ctx *t)
  * each of them is measured against the average of all.
  *
  * A task whose bursts outlast a boosted slice, which counts as a hog, see
- * flow_is_hog(), takes an idle CPU among the slowest and then anywhere but
- * among the fastest, so that it leaves the fastest CPUs to the tasks that
+ * flow_computes_long(), takes an idle CPU among the slowest and then anywhere
+ * but among the fastest, so that it leaves the fastest CPUs to the tasks that
  * wake up. It only does so while no whole core of the fastest kind is
  * idle: on a machine with little else to do, it may as well compute on a
  * fast core, and it moves to a slower one once the fast cores fill up,
- * see flow_hog_leaves().
+ * see flow_hog_leaves(). A hog that ends up on a slower core all the same is
+ * moved up later, see flow_pull_hog().
  *
  * Returns a negative value when there is no such CPU or @p is neither
  * kind of task. The caller then looks at every idle CPU, so that no CPU
@@ -164,7 +167,7 @@ static __always_inline bool flow_short_sleeper(const struct flow_task_ctx *t)
 static s32 flow_pick_by_capacity(struct task_struct *p, const struct flow_task_ctx *t,
 				 s32 prev_cpu, u64 wake_flags)
 {
-	if (flow_burst(t) >= FLOW_SLICE_BOOST_MAX_NS) {
+	if (flow_computes_long(t)) {
 		if (flow_fast_core_idle())
 			return -EBUSY;
 		return flow_pick_in_caps(p, prev_cpu, wake_flags, false);
@@ -179,16 +182,29 @@ static s32 flow_pick_by_capacity(struct task_struct *p, const struct flow_task_c
  * ran out its slice on @cpu, one of the fastest CPUs, gives that CPU up
  * for an idle slower one, as no whole core of the fastest kind is idle
  * for the tasks that wake up. It is charged for the work it gets done
- * there, so it loses no ground for computing more slowly. A fast core
- * that frees up later does not draw it back, or a hog would move back and
- * forth with every slice while one fast core is free.
+ * there, so it loses no ground for computing more slowly. A hog only moves
+ * back up once two whole fast cores are idle, and no hog does so for a while
+ * after one gave up a fast core, see flow_pull_hog(), so hogs do not move
+ * back and forth while the fast cores are in use.
  */
 static bool flow_hog_leaves(u64 acc, s32 cpu)
 {
 	if (acc < FLOW_SLICE_BOOST_MAX_NS || !flow_cpu_valid(cpu) ||
 	    flow_capacity(cpu) != SCX_CPUPERF_ONE || flow_fast_core_idle())
 		return false;
-	return flow_idle_intersects(&flow_cap_cpumask[FLOW_CAP_BELOW_TOP], false);
+	if (!flow_idle_intersects(&flow_cap_cpumask[FLOW_CAP_BELOW_TOP], false))
+		return false;
+	WRITE_ONCE(flow_fast_left_clk, flow_now());
+	return true;
+}
+
+/*
+ * With flow_hybrid: the task that runs on @cpu, and ran for @acc since it
+ * woke up, should move to another kind of core.
+ */
+static __always_inline bool flow_hog_moves(u64 acc, s32 cpu)
+{
+	return flow_cs_pulled(flow_cpu_state(cpu)) || flow_hog_leaves(acc, cpu);
 }
 
 /* Claim an idle CPU for @p, or return a negative value if there is none. */
@@ -497,25 +513,148 @@ s32 BPF_STRUCT_OPS(flow_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
 }
 
 /*
+ * Claim a whole idle core among the fastest CPUs for @p, a hog, as long as
+ * another whole core of them is left idle for the tasks that wake up.
+ * Returns a negative value if there is none, and wakes the CPU that was
+ * claimed, which puts it back among the idle ones.
+ */
+static s32 flow_claim_spare_fast_core(struct task_struct *p, s32 prev_cpu, u64 wake_flags)
+{
+	struct bpf_cpumask *mask = flow_cap_mask(FLOW_CAP_TOP);
+	s32 cpu;
+
+	if (!mask)
+		return -EBUSY;
+	cpu = scx_bpf_select_cpu_and(p, prev_cpu, wake_flags, cast_mask(mask),
+				     SCX_PICK_IDLE_CORE);
+	if (cpu < 0 || flow_fast_core_idle())
+		return cpu;
+	scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
+	return -EBUSY;
+}
+
+/*
  * With flow_hybrid: @p, due at @deadline with @slice, is the last runnable
- * task of @cpu and a hog that gives up one of the fastest CPUs, see
- * flow_hog_leaves(). It goes straight to an idle CPU among the slowest, or
- * failing that anywhere but among the fastest. Returns false if there was
- * none to claim after all.
+ * task of @cpu and a hog that moves to another kind of core, see
+ * flow_hog_moves(). It goes straight to a spare idle core among the fastest
+ * when it was pulled up, or else to an idle CPU among the slowest, or failing
+ * that anywhere but among the fastest. Returns false if there was none to
+ * claim after all.
  */
 static __noinline bool flow_hog_move(struct task_struct *p, const struct flow_task_ctx *t,
 				     s32 cpu, u64 deadline, u64 slice)
 {
 	s32 target;
 
-	if (!flow_hog_leaves(flow_acc(t), cpu))
+	if (!flow_cpu_valid(cpu))
 		return false;
-	target = flow_pick_in_caps(p, cpu, 0, false);
+	if (flow_cs_pulled(flow_cpu_state(cpu)))
+		target = flow_claim_spare_fast_core(p, cpu, 0);
+	else if (flow_hog_leaves(flow_acc(t), cpu))
+		target = flow_pick_in_caps(p, cpu, 0, false);
+	else
+		return false;
 	if (target < 0)
 		return false;
 	scx_bpf_task_set_dsq_vtime(p, deadline);
 	scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | target, slice, 0);
 	return true;
+}
+
+/* What the statistics timer saw of the CPUs, for flow_pull_hog(). */
+struct flow_pull {
+	u32	idle_cores;		/* idle whole fast cores */
+	u32	long_idle;		/* one has been idle for long */
+	s32	hog_cpu;		/* a slower CPU that runs a hog */
+};
+
+struct flow_pull flow_pull = { .hog_cpu = -1 };
+
+/* @cs has been idle since FLOW_PULL_IDLE_NS before @now or earlier. */
+static __always_inline bool flow_idle_long(struct flow_cpu_state *cs, u64 now)
+{
+	u64 start = flow_cs_idle_start(cs);
+
+	return start && time_after(now, start + FLOW_PULL_IDLE_NS);
+}
+
+/*
+ * The task of @cpu may be moved to one of the fastest CPUs: it runs as a hog,
+ * is not latency critical and may run there.
+ */
+static __always_inline bool flow_pullable(s32 cpu, u64 now)
+{
+	struct flow_cpu_state *cs = flow_cpu_state(cpu);
+	struct bpf_cpumask *top = flow_cap_mask(FLOW_CAP_TOP);
+	struct task_struct *curr;
+	bool fits = false;
+
+	if (!top || now - flow_cs_burst_start(cs) < FLOW_SLICE_BOOST_MAX_NS ||
+	    flow_cs_lat_cri(cs) >= flow_urgent_bar())
+		return false;
+	bpf_rcu_read_lock();
+	curr = __COMPAT_scx_bpf_cpu_curr(cpu);
+	if (curr && curr->pid && !flow_is_pinned(curr))
+		fits = bpf_cpumask_intersects(cast_mask(top), curr->cpus_ptr);
+	bpf_rcu_read_unlock();
+	return fits;
+}
+
+/*
+ * With flow_hybrid: take note of @cpu for flow_pull_hog(). @idle says whether
+ * the CPU is idle. A CPU that has not run anything since the scheduler was
+ * loaded starts to count as idle here.
+ */
+static __always_inline void flow_pull_sample(s32 cpu, struct flow_cpu_state *cs, bool idle,
+					     u64 now)
+{
+	const struct cpumask *idle_smt;
+	u32 sib;
+
+	if (!flow_cpu_valid(cpu))
+		return;
+	if (idle && !flow_cs_idle_start(cs))
+		flow_cs_go_idle(cs);
+	if (flow_capacity(cpu) != SCX_CPUPERF_ONE) {
+		if (!idle && flow_pull.hog_cpu < 0 && flow_pullable(cpu, now))
+			flow_pull.hog_cpu = cpu;
+		return;
+	}
+
+	sib = flow_cpu_sibling[cpu];
+	/* Count each core once, at its first CPU. */
+	if (sib < (u32)cpu || sib >= FLOW_MAX_CPUS)
+		return;
+	idle_smt = scx_bpf_get_idle_smtmask();
+	if (bpf_cpumask_test_cpu(cpu, idle_smt)) {
+		flow_pull.idle_cores++;
+		if (flow_idle_long(cs, now) && flow_idle_long(flow_cpu_state(sib), now))
+			flow_pull.long_idle = 1;
+	}
+	scx_bpf_put_idle_cpumask(idle_smt);
+}
+
+/*
+ * With flow_hybrid, once the timer has looked at every CPU: when a hog runs on
+ * a slower CPU while two whole cores of the fastest kind are idle, one of them
+ * for a while, interrupt the hog so that it moves up, see flow_keep_prev().
+ * One core is left for the tasks that wake up. At most one hog is moved per
+ * period, and none for FLOW_PULL_HOLD_NS after a hog gave up a fast core.
+ */
+static void flow_pull_hog(u64 now)
+{
+	u64 left = READ_ONCE(flow_fast_left_clk);
+	s32 cpu = flow_pull.hog_cpu;
+
+	if (flow_pull.idle_cores >= 2 && flow_pull.long_idle && flow_cpu_valid(cpu) &&
+	    (!left || time_after(now, left + FLOW_PULL_HOLD_NS))) {
+		flow_cs_set_pull(flow_cpu_state(cpu), true);
+		scx_bpf_kick_cpu(cpu, SCX_KICK_PREEMPT);
+		flow_stat_inc(FLOW_STAT_KICK_PREEMPT);
+	}
+	flow_pull.idle_cores = 0;
+	flow_pull.long_idle = 0;
+	flow_pull.hog_cpu = -1;
 }
 
 #endif /* __FLOW_PLACEMENT_BPF_H */

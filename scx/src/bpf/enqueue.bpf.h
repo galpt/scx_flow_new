@@ -5,10 +5,10 @@
  * Pinned tasks wait in the DSQ of their CPU and everything else waits in
  * the DSQ of the LLC of its CPU, both ordered by virtual deadline. The last
  * runnable task of a CPU goes back to the local DSQ of that CPU, or when
- * the CPUs differ in capacity, may move from one of the fastest CPUs to an
- * idle slower one if it computes for long, see flow_hog_move(). A kernel
- * thread with short bursts may go straight to the CPU of a task that is not
- * latency critical instead, see kthread.bpf.h. Every path through
+ * the CPUs differ in capacity, may move to another kind of core if it
+ * computes for long, see flow_hog_move(). A kernel thread with short bursts
+ * may go straight to the CPU of a task that is not latency critical
+ * instead, see kthread.bpf.h. Every path through
  * ops.enqueue() queues the task exactly once.
  *
  * After an insert into the DSQ of a CPU or an LLC, flow looks for a CPU for
@@ -163,8 +163,8 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 	 * that did not keep it, and that CPU goes idle unless the task is put
 	 * on its local DSQ. A task that may still run on the CPU is put there,
 	 * rather than wait for a dispatch that nothing triggers. When the CPUs
-	 * differ in capacity, a hog may move to a slower CPU instead, see
-	 * flow_hog_move().
+	 * differ in capacity, a hog may move to another kind of core instead,
+	 * see flow_hog_move().
 	 */
 	if (flow_hybrid && (enq_flags & SCX_ENQ_LAST) && !pinned &&
 	    flow_hog_move(p, t, cpu, deadline, slice))

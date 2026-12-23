@@ -10,7 +10,7 @@ workspace at `scheds/experimental/scx_flow` and builds there.
 - `scx/build.rs` build helper
 - `scx/src/bpf/intf.h` definitions shared with userspace
 - `scx/src/bpf/main.bpf.c` entry point and ops table
-- `scx/src/bpf/` ten area headers in one directory
+- `scx/src/bpf/` eleven area headers in one directory
 - `scx/src/main.rs`, `scx/src/run.rs` frontend and run loop
 - `scx/src/cli.rs` options and modes
 - `scx/src/topology.rs`, `scx/src/cache.rs`, `scx/src/capacity.rs` topology, cache sizes and CPU capacity

@@ -143,6 +143,27 @@ enum flow_tunables {
 	FLOW_KTHREAD_SHARE		= 10,
 	FLOW_KTHREAD_BURST_NS		= 4000000,	/* 4 ms */
 
+	/*
+	 * When the CPUs differ in capacity, how long a whole core of the
+	 * fastest kind has to be idle before a hog running on a slower CPU is
+	 * moved up, see flow_pull_hog(). The cores that latency critical tasks
+	 * keep busy are used more often than that.
+	 */
+	FLOW_PULL_IDLE_NS		= FLOW_SLICE_BOOST_MAX_NS,
+
+	/*
+	 * How long after a hog gave up a fast core no other one is moved up, so
+	 * that a task that wakes up now and then does not push hogs back and
+	 * forth.
+	 */
+	FLOW_PULL_HOLD_NS		= FLOW_NSEC_PER_SEC,
+
+	/*
+	 * Runs of the statistics timer in a row for which one LLC has to hold
+	 * more tasks than another before one is moved, see balance.bpf.h.
+	 */
+	FLOW_BALANCE_RUNS		= 10,
+
 	/* How often a task that keeps taking over CPUs is scored again. */
 	FLOW_RESCORE_NS			= 1000000,	/* 1 ms */
 
@@ -249,6 +270,8 @@ struct flow_cpu_state {
 	u64	slice_end_clk;		/* slice timer deadline, 0 if unset */
 	u64	lat_crit_clk;		/* last start of a critical task */
 	u32	fast_wake;		/* keep out of deep idle, pmqos.rs */
+	/* curr should move to a faster core, see flow_pull_hog() */
+	u32	pull;
 	/* kernel thread budget, see kthread.bpf.h */
 	u64	kthread_clk;
 } __attribute__((aligned(64)));
@@ -347,6 +370,9 @@ private(FLOW) struct bpf_cpumask flow_cap_cpumask[FLOW_NR_CAP_MASKS];
 
 /* With flow_hybrid: some CPUs are neither the fastest nor the slowest. */
 bool flow_cap_mid;
+
+/* With flow_hybrid: when a hog last gave up a fast core, zero if never. */
+u64 flow_fast_left_clk;
 
 struct flow_cpu_state flow_cpu_states[FLOW_MAX_CPUS];
 struct flow_clock flow_clock;
@@ -510,6 +536,15 @@ static __always_inline u64 flow_avg_lat_cri(void)
 	return flow_lat_ewma_avg(&flow_sys_stat.lat);
 }
 
+/*
+ * The latency criticality a task needs to make another one give up its
+ * CPU, zero until the timer worked it out.
+ */
+static __always_inline u32 flow_urgent_bar(void)
+{
+	return READ_ONCE(flow_sys_stat.thr_lat_cri);
+}
+
 static __always_inline bool flow_saturated(void)
 {
 	return READ_ONCE(flow_sys_stat.saturated);
@@ -653,6 +688,20 @@ static __always_inline void flow_cs_set_busy(struct flow_cpu_state *cs, bool bus
 static __always_inline u32 flow_cs_nr_pinned(struct flow_cpu_state *cs)
 {
 	return READ_ONCE(cs->nr_pinned);
+}
+
+/*
+ * Whether the task that @cs runs was asked to move to a faster core, see
+ * flow_pull_hog().
+ */
+static __always_inline bool flow_cs_pulled(struct flow_cpu_state *cs)
+{
+	return READ_ONCE(cs->pull);
+}
+
+static __always_inline void flow_cs_set_pull(struct flow_cpu_state *cs, bool pull)
+{
+	WRITE_ONCE(cs->pull, pull);
 }
 
 /* The last performance target sent to the CPU, and how long ago. */

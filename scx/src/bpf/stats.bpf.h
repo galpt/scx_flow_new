@@ -15,6 +15,11 @@
  * flow_cpuperf_idle(). The timer only looks at the online CPUs, since the
  * scheduler is loaded again whenever a CPU comes or goes.
  *
+ * The same pass gathers what two moves need: with LLCs to balance, how much
+ * each of them has to do, see balance.bpf.h, and when the CPUs differ in
+ * capacity, whether a hog on a slower CPU can move to an idle fast core, see
+ * flow_pull_hog().
+ *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
 #ifndef __FLOW_STATS_BPF_H
@@ -23,6 +28,8 @@
 #include "maps.bpf.h"
 #include "slice.bpf.h"
 #include "fair.bpf.h"
+#include "placement.bpf.h"
+#include "balance.bpf.h"
 
 /*
  * Samples gathered over one period. They live in global memory so that
@@ -125,8 +132,9 @@ static __always_inline void flow_note_fast_wake(struct flow_cpu_state *cs, u64 n
 }
 
 /*
- * Fold the samples of @cpu into flow_period and lower its performance
- * target if it was idle for a whole period.
+ * Fold the samples of @cpu into flow_period, take note of it for the moves
+ * between LLCs and kinds of core, and lower its performance target if it was
+ * idle for a whole period.
  */
 __hidden int flow_sample_cpu(u32 cpu, u64 now)
 {
@@ -158,6 +166,17 @@ __hidden int flow_sample_cpu(u32 cpu, u64 now)
 	q = scx_bpf_dsq_nr_queued(flow_cpu_dsq(cpu));
 	flow_period.llc_nr_queued[flow_llc_of(cpu)] += q;
 	flow_period.nr_queued += q;
+
+	if (flow_hybrid || flow_nr_llcs > 1) {
+		const struct cpumask *idle_cpus = scx_bpf_get_idle_cpumask();
+		bool idle = bpf_cpumask_test_cpu(cpu, idle_cpus);
+
+		scx_bpf_put_idle_cpumask(idle_cpus);
+		if (flow_nr_llcs > 1)
+			flow_balance_sample(cpu, idle);
+		if (flow_hybrid)
+			flow_pull_sample(cpu, cs, idle, now);
+	}
 
 	flow_note_fast_wake(cs, now);
 	idle_start = flow_cs_idle_start(cs);
@@ -224,6 +243,11 @@ static int flow_stat_timer_fn(void *map, int *key, struct bpf_timer *timer)
 		flow_period.nr_queued += q;
 	}
 	flow_period.nr_queued += scx_bpf_dsq_nr_queued(FLOW_FALLBACK_DSQ);
+
+	if (flow_nr_llcs > 1)
+		flow_balance_llcs();
+	if (flow_hybrid)
+		flow_pull_hog(now);
 
 	if (flow_period.nr_sched)
 		flow_update_lat_cri(flow_period.sum_lat_cri / flow_period.nr_sched,

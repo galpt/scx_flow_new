@@ -11,8 +11,9 @@
  * starve the LLC, unless the first of them is a latency critical user
  * thread bound to the CPU, see flow_owner_waits(). When the CPU finds
  * nothing to take and the previous task still wants to run, that task keeps
- * the CPU with a fresh slice. A task that calls sched_yield() gives its CPU
- * to a waiting task that is due before it, see flow_yield().
+ * the CPU with a fresh slice. Waiting hogs are also moved between LLCs by the
+ * statistics timer, see balance.bpf.h. A task that calls sched_yield() gives
+ * its CPU to a waiting task that is due before it, see flow_yield().
  *
  * Runtime is charged when a task stops running, from the CPU time that the
  * kernel accounted for the run, as the work done in it when the CPUs differ
@@ -100,8 +101,8 @@ static bool flow_consume_local(s32 cpu, u32 llc)
  * sched_yield(), see flow_yield(), or once it used up what a kernel thread
  * was granted, see flow_kthread_grant(), or while the owner of @cpu waits for
  * it and @prev could run elsewhere, see flow_owner_waits(). When the CPUs
- * differ in capacity, a hog that should leave one of the fastest CPUs
- * never keeps it, see flow_hog_leaves(), and moves when it is queued.
+ * differ in capacity, a hog that should move to another kind of core never
+ * keeps its CPU, see flow_hog_moves(), and moves when it is queued.
  */
 static bool flow_keep_prev(s32 cpu, u32 llc, struct task_struct *prev, bool always)
 {
@@ -122,7 +123,7 @@ static bool flow_keep_prev(s32 cpu, u32 llc, struct task_struct *prev, bool alwa
 	now = flow_now();
 	ran = flow_work_on(cpu, flow_ran(prev, t));
 	acc = flow_acc(t) + ran;
-	if (flow_hybrid && !flow_is_pinned(prev) && flow_hog_leaves(acc, cpu))
+	if (flow_hybrid && !flow_is_pinned(prev) && flow_hog_moves(acc, cpu))
 		return false;
 	vtime = flow_vtime_of(t) +
 		(cgrp ? flow_charge_cgrp(prev, t, ran) : flow_charge(prev, ran, acc));
@@ -199,6 +200,8 @@ void BPF_STRUCT_OPS(flow_running, struct task_struct *p)
 	flow_begin_stint(p, t);
 
 	cs = flow_cpu_state(cpu);
+	if (flow_hybrid)
+		flow_cs_set_pull(cs, false);
 	late = flow_check_due(t, now);
 	flow_cs_set_lat_cri(cs, flow_lat_cri(t));
 	/*

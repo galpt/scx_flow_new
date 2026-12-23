@@ -7,8 +7,8 @@
  * from that score. Pinned tasks wait in per-CPU queues. Wakeups that find
  * an idle CPU are dispatched to it directly. When the CPUs differ in
  * capacity, latency critical tasks go to the fast ones and tasks that
- * compute to the slow ones, and CPU time is charged as the work it got
- * done.
+ * compute to the slow ones, unless fast cores are left over, and CPU time is
+ * charged as the work it got done.
  *
  * Copyright (c) 2026 Galih Tama <galpt@v.recipes>
  */
@@ -24,8 +24,9 @@ UEI_DEFINE(uei);
 #include "maps.bpf.h"
 #include "slice.bpf.h"
 #include "fair.bpf.h"
-#include "stats.bpf.h"
 #include "placement.bpf.h"
+#include "balance.bpf.h"
+#include "stats.bpf.h"
 #include "preempt.bpf.h"
 #include "kthread.bpf.h"
 #include "enqueue.bpf.h"

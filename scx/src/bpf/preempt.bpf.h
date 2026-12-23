@@ -161,15 +161,6 @@ static bool flow_yield_claimed(const struct flow_victim *v)
 	return asked;
 }
 
-/*
- * The latency criticality a task needs to make another one give up its
- * CPU, zero until the timer worked it out.
- */
-static __always_inline u32 flow_urgent_bar(void)
-{
-	return READ_ONCE(flow_sys_stat.thr_lat_cri);
-}
-
 /* @t is latency critical enough to make another task give up its CPU. */
 static __always_inline bool flow_is_urgent(const struct flow_task_ctx *t)
 {

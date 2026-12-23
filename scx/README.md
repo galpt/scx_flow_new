@@ -9,7 +9,7 @@
 
 ### Queues
 
-Each [last-level cache](https://en.wikipedia.org/wiki/CPU_cache#Multi-level_caches) (LLC) owns one queue for the tasks that may run on any of its CPUs, ordered by *virtual deadline*. Each CPU also owns one queue for tasks that are pinned to it, which the helicoprion mode uses for hand-offs as well, and a single first-in, first-out queue serves as a fallback.
+Each [last-level cache](https://en.wikipedia.org/wiki/CPU_cache#Multi-level_caches) (LLC) owns one queue for the tasks that may run on any of its CPUs, ordered by *virtual deadline*. Each CPU also owns one queue for tasks that are pinned to it, which the helicoprion mode uses for hand-offs as well, and a single first-in, first-out queue serves as a fallback. A CPU that runs out of work takes some from another LLC. When one LLC still holds more tasks than another for its capacity after a tenth of a second, one waiting long-running task is moved over, so tasks in a crowded LLC get about as much CPU time as those in a lighter one.
 
 ### Latency score
 
@@ -31,7 +31,7 @@ Kernel threads such as `ksoftirqd` and the `kworker` threads finish work that ot
 
 ### Power and hybrid processors
 
-CPUs that recently ran a latency critical task are kept out of deep idle states, which take longer to wake from. Busy CPUs ask for the highest frequency, and CPUs that have been idle for a while ask for half of it. On [hybrid processors](https://en.wikipedia.org/wiki/Heterogeneous_computing) with fast and slow cores, latency critical tasks prefer the fast cores and long-running tasks prefer the slow ones.
+CPUs that recently ran a latency critical task are kept out of deep idle states, which take longer to wake from. Busy CPUs ask for the highest frequency, and CPUs that have been idle for a while ask for half of it. On [hybrid processors](https://en.wikipedia.org/wiki/Heterogeneous_computing) with fast and slow cores, latency critical tasks prefer the fast cores and long-running tasks prefer the slow ones. A long-running task on a slow core moves up once two whole fast cores are idle, one of them for at least 20 ms. One fast core is left over for tasks that wake up, and no task moves up in the second after one had to give up a fast core.
 
 ## Typical use cases
 

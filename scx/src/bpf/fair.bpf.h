@@ -159,6 +159,15 @@ static __always_inline u64 flow_burst(const struct flow_task_ctx *t)
 }
 
 /*
+ * A task whose bursts outlast a boosted slice computes for long and counts as
+ * a hog where the capacities of the CPUs and the balance between LLCs matter.
+ */
+static __always_inline bool flow_computes_long(const struct flow_task_ctx *t)
+{
+	return flow_burst(t) >= FLOW_SLICE_BOOST_MAX_NS;
+}
+
+/*
  * A run of @p begins. The CPU time that the kernel accounted for @p so far
  * is where the run starts, see flow_ran().
  */
