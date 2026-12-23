@@ -39,6 +39,7 @@
 
 #include "maps.bpf.h"
 #include "fair.bpf.h"
+#include "slice.bpf.h"
 
 /*
  * Where the preempt count keeps the hard interrupt and NMI counts. Kernel 7.3
@@ -333,8 +334,7 @@ static bool flow_sync_handoff(struct task_struct *p, struct flow_task_ctx *t,
 	} else {
 		flow_insert_local(p, FLOW_SYNC_SLICE_NS, deadline, 0);
 	}
-	if (waker->scx.slice > FLOW_SYNC_SLICE_NS)
-		scx_bpf_task_set_slice(waker, FLOW_SYNC_SLICE_NS);
+	flow_cut_slice(waker, cpu, flow_cpu_state(cpu), FLOW_SYNC_SLICE_NS);
 	return true;
 }
 

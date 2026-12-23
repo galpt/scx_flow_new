@@ -109,7 +109,7 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 	struct flow_task_ctx *t = flow_task_ctx(p);
 	s32 cpu = scx_bpf_task_cpu(p);
 	u64 deadline, slice, dsq_id;
-	bool pinned, fresh;
+	bool pinned, fresh, handed_back;
 	u32 llc;
 
 	/*
@@ -150,8 +150,7 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 		}
 	}
 
-	/* What was granted for an earlier run does not carry over. */
-	flow_clear_flag(t, FLOW_FLAG_GRANTED);
+	handed_back = flow_take_grant_back(t, enq_flags);
 	pinned = flow_is_pinned(p);
 	llc = flow_llc_of(cpu);
 	deadline = flow_score_task(p, t);
@@ -176,7 +175,8 @@ void BPF_STRUCT_OPS(flow_enqueue, struct task_struct *p, u64 enq_flags)
 		return;
 	}
 
-	if (flow_kthread_grant(p, t, cpu, llc, pinned, deadline, enq_flags))
+	if (flow_kthread_grant(p, t, cpu, llc, pinned, deadline, enq_flags,
+			       handed_back))
 		return;
 
 	if (pinned) {

@@ -232,6 +232,8 @@ void BPF_STRUCT_OPS(flow_tick, struct task_struct *p)
 
 	if (!t || !flow_cpu_valid(cpu))
 		return;
+	/* Take the pointer from the CPU as checked, not before the check. */
+	barrier_var(cpu);
 	cs = flow_cpu_state(cpu);
 
 	now = flow_now();

@@ -19,8 +19,8 @@
  * would stretch by a tick for every task that waits. A timer of each CPU
  * ends a slice on time instead, whatever the tick rate, see
  * flow_time_slice(). A slice that is shortened while its task runs, as by
- * flow_trim_for_pinned(), is not timed again and ends at the first tick
- * after it runs out.
+ * flow_trim_for_pinned(), is timed again for its new end, see
+ * flow_cut_slice().
  *
  * When the CPUs differ in capacity, CPU time counts as the work it got
  * done, see flow_work_on(), and flow_time_on() turns work back into the
@@ -129,25 +129,9 @@ static __always_inline u64 flow_cap_slice(u64 slice, u64 end, u64 now)
 }
 
 /*
- * A pinned task cannot go elsewhere, so cut a long slice on @cpu short for
- * it, to the share of the budget that the running task would get now.
- */
-static __always_inline void flow_trim_for_pinned(struct task_struct *p, s32 cpu,
-						 struct flow_cpu_state *cs)
-{
-	u64 slice;
-
-	if (!flow_cs_nr_pinned(cs))
-		return;
-	slice = flow_budget_slice(flow_nr_waiting(cpu));
-	if (p->scx.slice > slice)
-		scx_bpf_task_set_slice(p, slice);
-}
-
-/*
  * The slice timer of a CPU went off: if the slice it was set for is over,
- * interrupt the task. A task that started since then set the timer again
- * or cleared the end, and so did a CPU that went idle.
+ * interrupt the task. A task that started since then, or a slice that was
+ * cut short, set the timer again, and a CPU that went idle cleared the end.
  */
 static int flow_slice_timer_fn(void *map, int *key, struct flow_timer *ft)
 {
@@ -204,6 +188,36 @@ static __always_inline void flow_time_slice(s32 cpu, struct flow_cpu_state *cs, 
 	}
 	WRITE_ONCE(cs->slice_end_clk, now + slice);
 	bpf_timer_start(&ft->timer, slice, BPF_F_TIMER_CPU_PIN);
+}
+
+/*
+ * Cut the slice of @p, the task running on @cpu, down to @slice from now and
+ * time the new end. @cpu must be the calling CPU, as the timer is set on the
+ * CPU that asks for it. A slice that already ends sooner keeps its end.
+ */
+static __always_inline void flow_cut_slice(struct task_struct *p, s32 cpu,
+					   struct flow_cpu_state *cs, u64 slice)
+{
+	u64 now, end;
+
+	if (p->scx.slice <= slice)
+		return;
+	scx_bpf_task_set_slice(p, slice);
+	now = flow_now();
+	end = READ_ONCE(cs->slice_end_clk);
+	if (!end || time_after(end, now + slice))
+		flow_time_slice(cpu, cs, slice, now);
+}
+
+/*
+ * A pinned task cannot go elsewhere, so cut a long slice on @cpu short for
+ * it, to the share of the budget that the running task would get now.
+ */
+static __always_inline void flow_trim_for_pinned(struct task_struct *p, s32 cpu,
+						 struct flow_cpu_state *cs)
+{
+	if (flow_cs_nr_pinned(cs))
+		flow_cut_slice(p, cpu, cs, flow_budget_slice(flow_nr_waiting(cpu)));
 }
 
 #endif /* __FLOW_SLICE_BPF_H */

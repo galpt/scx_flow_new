@@ -493,10 +493,10 @@ static __always_inline void flow_kick_preempt(s32 cpu)
 }
 
 /*
- * @p wakes up: it is queued as a wakeup, or the kernel hands back the one that
- * ops.select_cpu() sent to a CPU which could not run it at once, see
- * SCX_ENQ_IMMED. Tasks that are queued again for other reasons, such as a
- * realtime task taking their CPU while they ran, do not count.
+ * @p wakes up: it is queued as a wakeup, or the kernel hands back one that was
+ * sent to a CPU which could not run it at once, see SCX_ENQ_IMMED. Tasks that
+ * are queued again for other reasons, such as a realtime task taking their CPU
+ * while they ran, do not count.
  */
 static __always_inline bool flow_is_wakeup(const struct task_struct *p, u64 enq_flags)
 {
@@ -649,17 +649,17 @@ static __always_inline bool flow_tick_preempt(struct task_struct *p,
 /*
  * @p was just queued for @cpu of @llc. Wake up an idle CPU for it, or
  * failing that, interrupt a hog or ask a victim to give up its CPU. A
- * latency critical owner that is queued as a wakeup takes its CPU back from
- * a task that can go to an idle CPU, see flow_evict_for_owner(). A latency
- * critical task in the queue of the LLC is also watched by the due timer,
- * in case it still waits when it is due.
+ * latency critical owner that wakes up, see flow_is_wakeup(), takes its CPU
+ * back from a task that can go to an idle CPU, see flow_evict_for_owner().
+ * A latency critical task in the queue of the LLC is also watched by the due
+ * timer, in case it still waits when it is due.
  */
 static __always_inline void flow_find_cpu_for(struct task_struct *p, struct flow_task_ctx *t,
 					      s32 cpu, u32 llc, bool pinned, u64 enq_flags)
 {
 	if (flow_kick_idle(p, t, cpu, pinned, enq_flags))
 		return;
-	if ((enq_flags & SCX_ENQ_WAKEUP) && flow_owns_cpu(p) && flow_is_urgent(t) &&
+	if (flow_is_wakeup(p, enq_flags) && flow_owns_cpu(p) && flow_is_urgent(t) &&
 	    flow_evict_for_owner(cpu, llc))
 		return;
 	if (!pinned && flow_is_urgent(t))
