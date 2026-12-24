@@ -2,6 +2,10 @@
 /*
  * Preemption for the flow scheduler.
  *
+ * A task that wakes up, is more latency critical than most and finds no idle
+ * CPU nearby takes over the CPU of a clearly less latency critical task at
+ * once, without being queued, see flow_take_over().
+ *
  * After a task is queued, flow looks for an idle CPU to wake up. If there
  * is none and the task is urgent enough, it asks a running task with a
  * lower latency criticality to give up its CPU, the lower of two candidates
@@ -12,7 +16,7 @@
  * task looks at its slice again. A task whose bursts are shorter than a
  * maximum slice and that wakes up while every CPU computes interrupts a CPU
  * whose task has been computing for a long time instead, right away. That
- * holds as well when the kernel hands back a wakeup that was sent to a CPU
+ * holds as well when the kernel hands back a task that was sent to a CPU
  * which could not run it at once, see flow_is_wakeup().
  *
  * A queued task is due to run within the wait its deadline allows, see
@@ -98,6 +102,8 @@ static bool flow_kick_idle(struct task_struct *p, const struct flow_task_ctx *t,
 	else
 		return false;
 
+	if (idle < 0 && !pinned && flow_has_home(t))
+		idle = flow_pick_anywhere(p, cpu, 0);
 	if (idle < 0)
 		return false;
 	scx_bpf_kick_cpu(idle, SCX_KICK_IDLE);
@@ -159,14 +165,6 @@ static bool flow_yield_claimed(const struct flow_victim *v)
 	if (asked)
 		scx_bpf_kick_cpu(v->cpu, SCX_KICK_PREEMPT);
 	return asked;
-}
-
-/* @t is latency critical enough to make another task give up its CPU. */
-static __always_inline bool flow_is_urgent(const struct flow_task_ctx *t)
-{
-	u32 thr = flow_urgent_bar();
-
-	return thr && flow_lat_cri(t) >= thr;
 }
 
 /*
@@ -245,6 +243,71 @@ static __always_inline bool flow_claim_victim_for(struct task_struct *p,
 	return flow_cpu_valid(cpu) && flow_is_urgent(t) &&
 	       flow_pick_victim(p, t, cpu, flow_llc_of(cpu), pinned, below, v) &&
 	       flow_claim_victim(v);
+}
+
+/*
+ * The task on @cpu may lose it to one that wakes up at @now: its latency
+ * criticality is lower than @below, it had the CPU for longer than
+ * FLOW_TAKE_RUN_NS and it is no kernel thread. Fills in @v and returns true
+ * if so.
+ */
+static __always_inline bool flow_probe_takeover(s32 cpu, u32 below, u64 now,
+						struct flow_victim *v)
+{
+	struct flow_cpu_state *cs = flow_cpu_state(cpu);
+
+	v->cpu = cpu;
+	v->lat_cri = flow_cs_lat_cri(cs);
+	v->est_stop = flow_cs_est_stop(cs);
+	return v->est_stop && v->lat_cri < below && flow_cs_may_take(cs, now);
+}
+
+/*
+ * @p of @t wakes up and found no idle CPU among @cpus. Claim the one with
+ * the least latency critical task for it, if that task is clearly less
+ * latency critical, see flow_clearly_below(). Every CPU of @cpus is looked
+ * at, up to FLOW_TAKE_PROBES, as the slowest wakeups were those for which a
+ * sample of a few CPUs missed the right one. Returns a negative value if
+ * there is no such CPU.
+ *
+ * The task that loses its CPU is queued again by its deadline. It had the
+ * CPU for longer than FLOW_TAKE_RUN_NS each time, so it still gets work done
+ * however often such wakeups come.
+ */
+static s32 flow_take_over(struct task_struct *p, const struct flow_task_ctx *t,
+			  const struct cpumask *cpus)
+{
+	struct flow_victim best = { .cpu = -1 }, v;
+	u32 below = flow_clearly_below(t), i;
+	s32 first = -1;
+	u64 now;
+
+	if (!below)
+		return -EBUSY;
+	now = flow_now();
+	bpf_for(i, 0, FLOW_TAKE_PROBES) {
+		s32 cpu = bpf_cpumask_any_and_distribute(cpus, p->cpus_ptr);
+
+		if (!flow_cpu_valid(cpu) || cpu == first)
+			break;
+		if (first < 0)
+			first = cpu;
+		if (flow_probe_takeover(cpu, below, now, &v) &&
+		    (best.cpu < 0 || v.lat_cri < best.lat_cri))
+			best = v;
+	}
+	return best.cpu >= 0 && flow_claim_victim(&best) ? best.cpu : -EBUSY;
+}
+
+/* flow_take_over() among the CPUs near @prev_cpu, see flow_home_mask(). */
+static s32 flow_take_near(struct task_struct *p, const struct flow_task_ctx *t, s32 prev_cpu)
+{
+	struct bpf_cpumask *home;
+
+	if (!flow_cpu_valid(prev_cpu))
+		return -EBUSY;
+	home = flow_home_mask(t, prev_cpu);
+	return home ? flow_take_over(p, t, cast_mask(home)) : -EBUSY;
 }
 
 /* Ask the best victim for an urgent @p to give up its CPU. */
@@ -484,10 +547,10 @@ static __always_inline void flow_kick_preempt(s32 cpu)
 }
 
 /*
- * @p wakes up: it is queued as a wakeup, or the kernel hands back one that was
- * sent to a CPU which could not run it at once, see SCX_ENQ_IMMED. Tasks that
- * are queued again for other reasons, such as a realtime task taking their CPU
- * while they ran, do not count.
+ * @p wakes up: it is queued as a wakeup, or the kernel hands it back because
+ * the CPU it was sent to, or that took it from a queue, could not run it at
+ * once, see SCX_ENQ_IMMED. Tasks that are queued again for other reasons, such
+ * as a realtime task taking their CPU while they ran, do not count.
  */
 static __always_inline bool flow_is_wakeup(const struct task_struct *p, u64 enq_flags)
 {

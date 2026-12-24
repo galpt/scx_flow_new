@@ -5,7 +5,7 @@
  * The kernel's idle CPU picker already walks the topology in the order
  * flow wants: the previous CPU if its core is fully idle, a fully idle
  * core in the same LLC, then in the same node, then anywhere, and only
- * then partially idle cores. Flow adds up to three steps in front of it.
+ * then partially idle cores. Flow adds a few steps in front of it.
  *
  * When the CPUs differ in capacity, tasks that are more latency critical
  * than most try the fastest CPUs first and tasks that compute for long
@@ -13,19 +13,24 @@
  * nothing about capacities, and on its own it would keep a task on the
  * kind of core it last ran on.
  *
- * On a CPU whose LLCs differ in size, a latency critical task that last
- * ran outside of the largest LLC first tries a fully idle core in it, so
- * that the tasks that matter most for responsiveness keep their working
- * set in the biggest cache. Then, when the LLCs are split into smaller
- * core groups, a fully idle core in the group of the previous CPU is
- * tried.
+ * When there are several LLCs and the CPUs do not differ in capacity, a task
+ * that is more latency critical than most has a home, see flow_has_home():
+ * the largest LLC if they differ in size, or else the LLC it last ran in. It
+ * takes an idle CPU there, then the CPU of a clearly less latency critical
+ * task there, see flow_take_over(), and only then an idle CPU elsewhere, so
+ * that it keeps its working set in one cache. The last resort is the CPU of
+ * such a task elsewhere. Without it, hogs away from the homes would keep
+ * their CPUs while tasks that are more latency critical wait.
  *
- * A wakeup that wins an idle CPU goes straight to its local DSQ, and the
- * kernel then skips ops.enqueue() for that wakeup, unless the CPU cannot
- * run the task at once, when it hands it back to ops.enqueue(), see
- * SCX_ENQ_IMMED. With --helicoprion, the partner of a waker with tiny bursts
- * tries to take over the CPU of the waker first, see flow_sync_handoff(),
- * and then the idle hardware thread next to it.
+ * For the other tasks, when the LLCs are split into smaller core groups, a
+ * fully idle core in the group of the previous CPU is tried first.
+ *
+ * A wakeup that wins a CPU goes straight to its local DSQ, and the kernel
+ * then skips ops.enqueue() for that wakeup, unless the CPU cannot run the
+ * task at once, when it hands it back to ops.enqueue(), see SCX_ENQ_IMMED.
+ * With --helicoprion, the partner of a waker with tiny bursts tries to take
+ * over the CPU of the waker first, see flow_sync_handoff(), and then the idle
+ * hardware thread next to it.
  *
  * A task that is queued is not moved to a CPU here, except a hog that
  * moves between kinds of core, see flow_hog_move(): it leaves one of the
@@ -78,13 +83,6 @@ static __always_inline void flow_tag_wakeup(struct flow_task_ctx *t, u64 wake_fl
 	if (wake_flags & SCX_WAKE_SYNC)
 		flags |= FLOW_FLAG_SYNC_WAKEUP;
 	t->flags = flags | flow_irq_wakeup();
-}
-
-static bool flow_wants_big_cache(const struct flow_task_ctx *t, s32 prev_cpu)
-{
-	return flow_has_big_cache &&
-	       flow_lat_cri(t) >= flow_avg_lat_cri() &&
-	       !bpf_cpumask_test_cpu(prev_cpu, cast_mask(&flow_big_cache_cpumask));
 }
 
 /*
@@ -172,7 +170,7 @@ static s32 flow_pick_by_capacity(struct task_struct *p, const struct flow_task_c
 			return -EBUSY;
 		return flow_pick_in_caps(p, prev_cpu, wake_flags, false);
 	}
-	if (flow_short_sleeper(t) || flow_lat_cri(t) >= flow_avg_lat_cri())
+	if (flow_short_sleeper(t) || flow_is_critical(t))
 		return flow_pick_in_caps(p, prev_cpu, wake_flags, true);
 	return -EBUSY;
 }
@@ -207,7 +205,42 @@ static __always_inline bool flow_hog_moves(u64 acc, s32 cpu)
 	return flow_cs_pulled(flow_cpu_state(cpu)) || flow_hog_leaves(acc, cpu);
 }
 
-/* Claim an idle CPU for @p, or return a negative value if there is none. */
+/*
+ * The CPUs where @t, which last ran on @cpu, looks for one. For a latency
+ * critical task these are the fastest ones when the CPUs differ in capacity,
+ * or those of the largest LLC when the LLCs differ in size. In all other
+ * cases they are those of the LLC of @cpu.
+ */
+static __always_inline struct bpf_cpumask *flow_home_mask(const struct flow_task_ctx *t, s32 cpu)
+{
+	if (!flow_is_critical(t))
+		return flow_llc_mask(flow_llc_of(cpu));
+	if (flow_hybrid)
+		return flow_cap_mask(FLOW_CAP_TOP);
+	if (flow_has_big_cache)
+		return &flow_big_cache_cpumask;
+	return flow_llc_mask(flow_llc_of(cpu));
+}
+
+/*
+ * @t is latency critical and there are other LLCs that it had better not
+ * move to, as it would find none of its data there, see flow_home_mask().
+ */
+static __always_inline bool flow_has_home(const struct flow_task_ctx *t)
+{
+	return flow_nr_llcs > 1 && !flow_hybrid && flow_is_critical(t);
+}
+
+/* Claim an idle CPU of any LLC for @p, a negative value if there is none. */
+static __always_inline s32 flow_pick_anywhere(struct task_struct *p, s32 prev_cpu, u64 wake_flags)
+{
+	return scx_bpf_select_cpu_and(p, prev_cpu, wake_flags, p->cpus_ptr, 0);
+}
+
+/*
+ * Claim an idle CPU for @p, or return a negative value if there is none. A
+ * task that has a home only gets one there, see flow_has_home().
+ */
 static s32 flow_pick_idle_cpu(struct task_struct *p, const struct flow_task_ctx *t,
 			      s32 prev_cpu, u64 wake_flags)
 {
@@ -218,12 +251,11 @@ static s32 flow_pick_idle_cpu(struct task_struct *p, const struct flow_task_ctx 
 		if (cpu >= 0)
 			return cpu;
 	}
-	if (flow_wants_big_cache(t, prev_cpu)) {
-		cpu = scx_bpf_select_cpu_and(p, prev_cpu, wake_flags,
-					     cast_mask(&flow_big_cache_cpumask),
-					     SCX_PICK_IDLE_CORE);
-		if (cpu >= 0)
-			return cpu;
+	if (flow_has_home(t) && flow_cpu_valid(prev_cpu)) {
+		struct bpf_cpumask *home = flow_home_mask(t, prev_cpu);
+
+		return home ? scx_bpf_select_cpu_and(p, prev_cpu, wake_flags,
+						     cast_mask(home), 0) : -EBUSY;
 	}
 	if (flow_nr_groups > flow_nr_llcs && flow_cpu_valid(prev_cpu)) {
 		struct bpf_cpumask *group;
@@ -236,7 +268,7 @@ static s32 flow_pick_idle_cpu(struct task_struct *p, const struct flow_task_ctx 
 				return cpu;
 		}
 	}
-	return scx_bpf_select_cpu_and(p, prev_cpu, wake_flags, p->cpus_ptr, 0);
+	return flow_pick_anywhere(p, prev_cpu, wake_flags);
 }
 
 /*
@@ -485,31 +517,6 @@ static __always_inline bool flow_mode_wakeup(struct task_struct *p, struct flow_
 		}
 	}
 	return false;
-}
-
-s32 BPF_STRUCT_OPS(flow_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wake_flags)
-{
-	struct flow_task_ctx *t = flow_task_ctx(p);
-	s32 cpu = -EBUSY;
-
-	if (!t)
-		return prev_cpu;
-
-	flow_tag_wakeup(t, wake_flags);
-	if (flow_mode_wakeup(p, t, wake_flags, &cpu))
-		return cpu;
-
-	if (cpu < 0)
-		cpu = flow_pick_idle_cpu(p, t, prev_cpu, wake_flags);
-	if (cpu < 0)
-		return prev_cpu;
-
-	/* The task starts a new activation, so it has not run yet. */
-	flow_restart_burst(t);
-	scx_bpf_task_set_dsq_vtime(p, flow_score_task(p, t));
-	scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, FLOW_SLICE_BOOST_MAX_NS, SCX_ENQ_IMMED);
-	flow_stat_inc(FLOW_STAT_DIRECT);
-	return cpu;
 }
 
 /*

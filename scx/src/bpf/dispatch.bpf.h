@@ -9,7 +9,8 @@
  * LLCs of its node and finally remote LLCs. A task of its own LLC that is
  * due well before the pinned tasks goes first, so pinned tasks cannot
  * starve the LLC, unless the first of them is a latency critical user
- * thread bound to the CPU, see flow_owner_waits(). When the CPU finds
+ * thread bound to the CPU, see flow_owner_waits(). A task that loses the CPU
+ * to a wakeup before it could start is queued again. When the CPU finds
  * nothing to take and the previous task still wants to run, that task keeps
  * the CPU with a fresh slice. Waiting hogs are also moved between LLCs by the
  * statistics timer, see balance.bpf.h. A task that calls sched_yield() gives
@@ -39,6 +40,17 @@
 #include "enqueue.bpf.h"
 
 /*
+ * Take the first task of @dsq_id for this CPU. A wakeup can take over the CPU
+ * at the same moment, see flow_take_over(). The task would then wait in the
+ * local DSQ until that one stops, where no other CPU can take it, so the
+ * kernel hands it back to ops.enqueue() instead, see SCX_ENQ_IMMED.
+ */
+static __always_inline bool flow_take_first(u64 dsq_id)
+{
+	return scx_bpf_dsq_move_to_local(dsq_id, SCX_ENQ_IMMED);
+}
+
+/*
  * Pull a task from another LLC for @cpu of @llc, either in the node of
  * @llc or outside of it. @llc is checked before the loop: clang 19 can
  * fold its check inside flow_peer_llc() into the one of each peer, after
@@ -54,7 +66,7 @@ static bool flow_steal(s32 cpu, u32 llc, bool same_node)
 	bpf_for(i, 1, flow_nr_llcs) {
 		s32 other = flow_peer_llc(llc, i, same_node);
 
-		if (other >= 0 && scx_bpf_dsq_move_to_local(flow_llc_dsq(other), 0))
+		if (other >= 0 && flow_take_first(flow_llc_dsq(other)))
 			return true;
 	}
 	return false;
@@ -86,9 +98,9 @@ static bool flow_consume_local(s32 cpu, u32 llc)
 
 	if (pinned && !flow_owner_waits(cpu) &&
 	    flow_queued_ahead(llc_dsq, pinned->scx.dsq_vtime - FLOW_SLICE_MAX_NS, cpu) &&
-	    scx_bpf_dsq_move_to_local(llc_dsq, 0))
+	    flow_take_first(llc_dsq))
 		return true;
-	return scx_bpf_dsq_move_to_local(cpu_dsq, 0) || scx_bpf_dsq_move_to_local(llc_dsq, 0);
+	return flow_take_first(cpu_dsq) || flow_take_first(llc_dsq);
 }
 
 /*
@@ -158,7 +170,7 @@ void BPF_STRUCT_OPS(flow_dispatch, s32 cpu, struct task_struct *prev)
 		return;
 	}
 	/* Tasks without a context are rare and would starve behind the rest. */
-	if ((READ_ONCE(flow_fallback_used) && scx_bpf_dsq_move_to_local(FLOW_FALLBACK_DSQ, 0)) ||
+	if ((READ_ONCE(flow_fallback_used) && flow_take_first(FLOW_FALLBACK_DSQ)) ||
 	    flow_consume_local(cpu, llc)) {
 		flow_stat_inc(FLOW_STAT_DISPATCHED);
 		return;
@@ -218,6 +230,7 @@ void BPF_STRUCT_OPS(flow_running, struct task_struct *p)
 	flow_time_slice(cpu, cs, slice, now);
 	flow_cs_set_est_stop(cs, flow_est_stop(t, cpu, flow_acc(t), slice, now));
 	flow_cs_leave_idle(cs);
+	flow_cs_set_take(cs, p, now);
 	flow_cs_set_burst_start(cs, now - flow_acc(t));
 	flow_cs_count_run(cs, t);
 	flow_note_lat_crit(cs, t, now);

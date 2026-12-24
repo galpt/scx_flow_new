@@ -11,6 +11,9 @@
  * instead, see kthread.bpf.h. Every path through
  * ops.enqueue() queues the task exactly once.
  *
+ * A wakeup skips all of this when ops.select_cpu() sends it straight to an
+ * idle CPU, or to one that it takes over, see flow_select_cpu().
+ *
  * After an insert into the DSQ of a CPU or an LLC, flow looks for a CPU for
  * the task, unless it is the last runnable one of its CPU or it gave way in
  * a hand-off. It wakes up an idle one, or failing that, interrupts a hog or
@@ -18,8 +21,8 @@
  *
  * When a realtime or deadline task takes a CPU, the tasks waiting in its
  * local DSQ are queued again from ops.cpu_release(), like any other task. A
- * task that was sent to a CPU which could not run it at once is handed back
- * to ops.enqueue() as well, see SCX_ENQ_IMMED.
+ * task that was sent to a CPU, or taken from a queue by one, that could not
+ * run it at once is handed back to ops.enqueue() as well, see SCX_ENQ_IMMED.
  * ops.runnable(), ops.quiescent() and ops.disable() keep track of wakers,
  * bursts and pinned tasks as tasks come and go.
  *
@@ -79,6 +82,52 @@ void BPF_STRUCT_OPS(flow_runnable, struct task_struct *p, u64 enq_flags)
 	wt = flow_waker_ctx(&waker);
 	if (wt)
 		flow_note_wakeup(t, wt, flow_now());
+}
+
+/*
+ * A wakeup gets an idle CPU or one it takes over, near its previous CPU if
+ * possible. A latency critical task prefers a CPU it takes over there to an
+ * idle one away from its home, see the top of placement.bpf.h.
+ */
+s32 BPF_STRUCT_OPS(flow_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wake_flags)
+{
+	struct flow_task_ctx *t = flow_task_ctx(p);
+	u64 enq_flags = SCX_ENQ_IMMED;
+	bool taken = false;
+	s32 cpu = -EBUSY;
+
+	if (!t)
+		return prev_cpu;
+
+	flow_tag_wakeup(t, wake_flags);
+	if (flow_mode_wakeup(p, t, wake_flags, &cpu))
+		return cpu;
+
+	if (cpu < 0)
+		cpu = flow_pick_idle_cpu(p, t, prev_cpu, wake_flags);
+	if (cpu < 0) {
+		cpu = flow_take_near(p, t, prev_cpu);
+		taken = cpu >= 0;
+	}
+	if (cpu < 0 && flow_has_home(t))
+		cpu = flow_pick_anywhere(p, prev_cpu, wake_flags);
+	if (cpu < 0 && (flow_nr_llcs > 1 || flow_hybrid)) {
+		cpu = flow_take_over(p, t, p->cpus_ptr);
+		taken = cpu >= 0;
+	}
+	if (cpu < 0)
+		return prev_cpu;
+	if (taken) {
+		enq_flags |= SCX_ENQ_PREEMPT;
+		flow_stat_inc(FLOW_STAT_KICK_PREEMPT);
+	}
+
+	/* The task starts a new activation, so it has not run yet. */
+	flow_restart_burst(t);
+	scx_bpf_task_set_dsq_vtime(p, flow_score_task(p, t));
+	scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, FLOW_SLICE_BOOST_MAX_NS, enq_flags);
+	flow_stat_inc(FLOW_STAT_DIRECT);
+	return cpu;
 }
 
 /*

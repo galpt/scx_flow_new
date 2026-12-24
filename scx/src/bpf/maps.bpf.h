@@ -80,6 +80,14 @@ enum flow_tunables {
 	FLOW_CPUPERF_REFRESH_NS		= 1000000,	/* 1 ms */
 	FLOW_PREEMPT_SHIFT		= 1,
 	FLOW_VICTIM_PROBES		= 4,
+
+	/*
+	 * CPUs looked at for one that a wakeup takes over, and how long the
+	 * task there has to have had it, see flow_take_over().
+	 */
+	FLOW_TAKE_PROBES		= 32,
+	FLOW_TAKE_RUN_NS		= 50000,	/* 50 us */
+
 	FLOW_CLOCK_RETRIES		= 8,
 	FLOW_WEIGHT_DFLT		= 100,
 	FLOW_WEIGHT_MAX			= 10000,
@@ -274,6 +282,7 @@ struct flow_cpu_state {
 	u32	pull;
 	/* kernel thread budget, see kthread.bpf.h */
 	u64	kthread_clk;
+	u64	take_clk;		/* when curr may lose the CPU, see flow_take_over() */
 } __attribute__((aligned(64)));
 
 /*
@@ -658,6 +667,25 @@ static __always_inline u64 flow_cs_burst_start(struct flow_cpu_state *cs)
 static __always_inline void flow_cs_set_burst_start(struct flow_cpu_state *cs, u64 clk)
 {
 	WRITE_ONCE(cs->burst_start_clk, clk);
+}
+
+/* A wakeup may take @cs over at @now, see flow_take_over(). */
+static __always_inline bool flow_cs_may_take(struct flow_cpu_state *cs, u64 now)
+{
+	u64 clk = READ_ONCE(cs->take_clk);
+
+	return clk && time_after(now, clk);
+}
+
+/*
+ * @p gets the CPU of @cs at @now. A wakeup may take it over once @p had it
+ * for FLOW_TAKE_RUN_NS, but never from a kernel thread, as others wait for
+ * the work it does.
+ */
+static __always_inline void flow_cs_set_take(struct flow_cpu_state *cs,
+					     const struct task_struct *p, u64 now)
+{
+	WRITE_ONCE(cs->take_clk, p->flags & PF_KTHREAD ? 0 : now + FLOW_TAKE_RUN_NS);
 }
 
 static __always_inline u64 flow_cs_handoff(struct flow_cpu_state *cs)

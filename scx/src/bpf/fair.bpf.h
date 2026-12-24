@@ -382,6 +382,35 @@ static u32 flow_calc_lat_cri(const struct task_struct *p, const struct flow_task
 	return lat_cri;
 }
 
+/* @t is at least as latency critical as the average task that runs. */
+static __always_inline bool flow_is_critical(const struct flow_task_ctx *t)
+{
+	return flow_lat_cri(t) >= flow_avg_lat_cri();
+}
+
+/* @t is latency critical enough to interrupt others while it is queued. */
+static __always_inline bool flow_is_urgent(const struct flow_task_ctx *t)
+{
+	u32 thr = flow_urgent_bar();
+
+	return thr && flow_lat_cri(t) >= thr;
+}
+
+/*
+ * The latency criticality below which a running task is clearly less latency
+ * critical than @t: it trails @t by at least as much as the bar for urgent
+ * tasks lies above the average. Zero while @t itself is no more latency
+ * critical than most, so that it never takes a CPU over.
+ */
+static __always_inline u32 flow_clearly_below(const struct flow_task_ctx *t)
+{
+	u32 bar = flow_urgent_bar(), avg = flow_avg_lat_cri(), own = flow_lat_cri(t);
+
+	if (bar <= avg || own <= avg || own <= bar - avg)
+		return 0;
+	return own - (bar - avg);
+}
+
 /*
  * How far past its virtual time a task that has run for @acc since waking
  * up is due, see the top of the file.
